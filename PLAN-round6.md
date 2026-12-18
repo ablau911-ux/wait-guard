@@ -94,7 +94,7 @@ Removed on 2026-12-18 16:25 IST: a station `PollAfterEnd` (one free Poll after e
 | 1 | `BackgroundJob` | `run_in_background` is true, or the command (or its group) ends with `&`, or it is the body of `Start-Job` | pass | `sleep 60 &`; `(sleep 120; touch x) &` |
 | 2 | `MentionOnly` | every sign sits in data: a quoted argument of a command that does not run its arguments, a here-document that is not fed to a shell, a comment | pass | `git commit -m "... sleep 60 ..."`; `echo 'tail -f x'` |
 | 3 | `EndlessFollow` | a follow or watch command from the list, in the foreground | block | `tail -f`, `Get-Content -Wait`, `journalctl -f`, `docker logs -f`, `kubectl logs -f`, `gh run watch`, `gh pr checks --watch`, `kubectl wait`, `inotifywait`, `waitfor`, `ping -t` |
-| 4 | `BusyLoop` | a loop with no pause whose body does nothing or only tests | block | `until [ -f x ]; do :; done` |
+| 4 | `BusyLoop` | a loop that can spin: `while` / `until` (or a `for` with no list and no count) with no pause, whose body does nothing or only tests. A loop over a list or a counted loop always ends and is never a busy loop | block | `until [ -f x ]; do :; done`; not `for f in a b; do :; done` |
 | 5 | `PauseInLoop` | a pause inside a loop where the count cannot be read, or count times pause is 30 s or more | block | `while ! curl ...; do sleep 2; done`; `for i in {1..30}; do sleep 2; done` (60 s) |
 | 6 | `PauseOfUnknownLength` | a pause whose length cannot be read after constants, arithmetic and line joins are resolved | block | `sleep $N` with no value for N in the command |
 | 7 | `LongPause` | the fixed pauses of the whole call, added up, reach 30 s | block | `sleep 45`; `sleep 20; sleep 20`; `timeout /t 60`; `ping -n 60 host`; `Start-Sleep 25; Start-Sleep 25` |
@@ -113,7 +113,7 @@ Reader facts that closed breaks depend on: a brace inside a loop header (`{1..30
 | 1 | `MentionOnly` | the sign sits in a string, a template, a regex literal or a comment that is not run as shell | pass | writing a file whose text says `sleep(60000)` |
 | 2 | `TimerAsLimit` | a timer inside `Promise.race` / `Promise.any` next to at least one member that is not a timer | pass | `Promise.race([build(), sleep(60000)])` |
 | 3 | `LongInterval` | `setInterval` of 5 s or more, or of unreadable length | block | `setInterval(check, 1e4)` |
-| 4 | `BusyLoop` | a loop that only reads the clock or has an empty body | block | `while (Date.now() < end) {}` |
+| 4 | `BusyLoop` | a `while` / `do while` / `for (;;)` that only reads the clock or tests a condition, with an empty body. A `for of`, `for in` or counted `for` always ends and is never a busy loop | block | `while (Date.now() < end) {}`; not `for (const k of list) {}` |
 | 5 | `PauseInLoop` | as the shell rule | block | `while (!up && tries < 20) { ...; await sleep(8000) }` (160 s) |
 | 6 | `PauseOfUnknownLength` | as the shell rule | block | `await sleep(ms)` with no value for ms in the script |
 | 7 | `LongPause` | fixed pauses of the whole script, added up, reach 30 s; a shell snippet's pauses count in the same sum; pauses that run side by side (members of one `Promise.all` / `allSettled`, or a `.map` of pauses given to one) count once, as the longest of them | block | `await sleep(45000)`; three `sleep(20000)`; not `await Promise.all([sleep(20000), sleep(20000)])` (20 s) |
@@ -176,5 +176,6 @@ Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-gua
 ## Work log
 
 - 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
+- 2026-12-18 16:55 IST: the fix round checked: 1,005 of 1,019 attacks held. A replay of 29,860 real calls: 81 blocked (round 5: 85), 13 old wrong blocks gone, 9 new blocks. Of the 9: 3 are a fault (a loop over a list with an empty body called a busy loop; rule written out above, 7 checks added, 3 red), 2 are scripts that do not parse, 4 follow D1 and D2 on real work with pacing.
 - 2026-12-18 16:25 IST: first build checked. The plan was wrong in one place and unclear in two: `PollAfterEnd` removed; the clock and id rules written out; pauses side by side count as the longest. One fix round follows.
 - 2026-12-18 16:00 IST: `stations.test.mjs` written (88 checks) and seen red on round 5 (86 red; the 2 green ones check that nothing is printed or written). Decisions D1, D2 and D4 are on the owner's board as questions 239 to 241; the build starts on the plan's choices.

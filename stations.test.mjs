@@ -136,6 +136,15 @@ check('ShortPause: a wrapper named like the method it calls', js("async function
 check('ShortPause: a shell sleep with a short timeout before nothrow', js('await ' + tpl('sleep 60') + '.timeout(3000).nothrow()'), 'pass', 'ShortPause');
 check('ShortPause: a retry of 3 tries, 1.5 s apart', js('for (let k = 0; k < 3; k++) { try { await call(); break; } catch (e) { await sleep(1500); } }'), 'pass', 'ShortPause');
 
+// ---- BusyLoop is only a loop that can spin: a loop over a list or a counted loop always ends (found by the replay of real calls, 2026-12-18)
+check('BusyLoop: not a for-of with an empty body', js('for (const k of Object.keys(JSON.parse(t))) {}\nawait sleep(100)'), 'pass', 'ShortPause');
+check('BusyLoop: not a for-of with a comment body', js('for (const l of LG) { /* nothing to add here */ }\nawait sleep(100)'), 'pass', 'ShortPause');
+check('BusyLoop: not a counted for with an empty body', js('for (let i = 0; i < 5; i++) {}\nawait sleep(100)'), 'pass', 'ShortPause');
+check('BusyLoop: not a shell loop over a list', sh('for f in a.txt b.txt; do :; done; sleep 1'), 'pass', 'ShortPause');
+check('BusyLoop: while on a condition with an empty body', js("while (!fs.existsSync('done.txt')) {}"), 'block', 'BusyLoop');
+check('BusyLoop: endless for with an empty body', js('for (;;) {}\nawait sleep(100)'), 'block', 'BusyLoop');
+check('BusyLoop: shell while true with a colon body', sh('while :; do :; done'), 'block', 'BusyLoop');
+
 // ---- unknown bin: passes, and is written to the list
 {
   const dir = newDir();

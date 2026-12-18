@@ -18,7 +18,7 @@ for (const f of files) { let text; try { text = readFileSync(f, 'utf8'); } catch
 const dir = mkdtempSync(join(tmpdir(), 'wg-replay-')); const items = [...seen.values()]; let next = 0; const denied = []; let slow = 0, maxMs = 0, crashed = 0;
 const one = it => new Promise(res => { const t = Date.now(); let out = ''; const p = spawn(process.execPath, [HOOK], { env: { ...process.env, WAIT_GUARD_STATE_DIR: dir, WAIT_GUARD_NOW: '1800000000000' } });
   p.stdout.on('data', d => out += d); p.on('close', code => { const ms = Date.now() - t; maxMs = Math.max(maxMs, ms); if (ms > 2000) slow++; if (code !== 0) crashed++;
-    if (out.includes('"deny"')) denied.push({ tool: it.tool, times: it.n, model: it.model, reason: (out.match(/\[([^\]]*)\]"?\}*\s*$/) || [])[1] || '', text: String(it.input.code ?? it.input.command ?? '').slice(0, 600) }); res(); });
+    if (out.includes('"deny"')) denied.push({ tool: it.tool, times: it.n, model: it.model, reason: (out.match(/\[station: (\w+)\]/) || out.match(/\[([^\]]*)\]"?\}*\s*$/) || [])[1] || '', text: String(it.input.code ?? it.input.command ?? '').slice(0, 600) }); res(); });
   p.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: it.tool, session_id: 'replay', tool_use_id: 'r' + next, tool_input: it.input })); });
 await Promise.all(Array.from({ length: 8 }, async () => { while (next < items.length) await one(items[next++]); }));
 const byTool = {}; for (const it of items) byTool[it.tool] = (byTool[it.tool] || 0) + 1;
