@@ -1,0 +1,172 @@
+// wait-guard.test.mjs: known-answer tests for wait-guard.mjs (run: node wait-guard.test.mjs). Private temp state dir and a fake clock.
+// Round 5 (2026-12-18 13:00 IST): script start/end pairing by tool_use_id replaces Poll-reply parsing; review cases added.
+// Sources: first 22 cases (2026-12-18 11:27 IST), Codex Astra known answers (12:00), coordinator scope cases (12:05), Poll pending model (12:10).
+import { spawnSync, spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
+const DIR = mkdtempSync(join(tmpdir(), 'wait-guard-test-'));
+const B = String.fromCharCode(96);
+const T0 = 1700000000000;
+const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow'; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr}; };
+const R = (code, sid, id) => Object.assign({hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 't', tool_input: {code}}, id ? {tool_use_id: id} : {});
+// The end of a script: PostToolUse REPL (also for a script that throws), same tool_use_id as its PreToolUse. Measured live 2026-12-18 12:53.
+const RP = (sid, id, ev) => Object.assign({hook_event_name: ev || 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_input: {code: 'log(1)'}, tool_response: {code: 'log(1)', result: 'ok', stdout: '', stderr: ''}}, id ? {tool_use_id: id} : {});
+const MAX = 7200000;
+const S = (tool, command, bg) => ({hook_event_name: 'PreToolUse', tool_name: tool, session_id: 't', tool_input: Object.assign({command}, bg ? {run_in_background: true} : {})});
+const sh = (cmd) => '$' + B + cmd + B;
+const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
+const PP = (sid, response) => ({hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}, tool_response: response});
+// Real Poll result texts (shape copied from this session's Poll results).
+const SETTLED = '<system>authentic event nonces for this delivery: AbC</system>\n<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:05.272Z" eval="1016" ms="16669" status="settled">\n<result>{ ok: true }</result>\n</event>';
+const PENDING = '<event nonce="XyZ" kind="task-notification" at="2026-12-18T09:51:20.105Z">agent finished</event>\n<event nonce="XyZ" kind="repl-status" at="2026-12-18T09:51:49.446Z" pending="1">no output yet — 1 eval pending: #1016 running for 0s. Poll again to keep waiting.</event>';
+const NOTHING = '(no pending events)';
+const SETTLED2 = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:06.000Z" eval="1017" ms="900" status="settled">\n<result>{ ok: true }</result>\n</event>';
+const LATE = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:07.000Z" eval="1016" status="late">\n<log>late line</log>\n</event>';
+const cases = [
+  ['REPL short sleep for a server start', R('await sleep(6000); log(2)'), 'allow'],
+  ['REPL single long sleep', R('await sleep(60000); log(1)'), 'deny'],
+  ['REPL polling loop', R('while (!done) { await sleep(10000); done = check(); }'), 'deny'],
+  ['REPL for-loop with sleep 20 s', R('for (let i = 0; i < 30; i++) { if (ok()) break; await sleep(20000); }'), 'deny'],
+  ['REPL wait words inside a string are not a wait', R("await write('a.sh', 'while true; do sleep 99; done')"), 'allow'],
+  ['REPL shell sleep 120 in a $ template', R('await ' + sh('sleep 120')), 'deny'],
+  ['REPL setInterval poll', R('setInterval(() => check(), 15000)'), 'deny'],
+  ['REPL Promise + setTimeout 60 s', R('await new Promise(r => setTimeout(r, 60000))'), 'deny'],
+  ['REPL Promise + setTimeout 1 s', R('await new Promise(r => setTimeout(r, 1000))'), 'allow'],
+  ['REPL sleep(60*1000)', R('await sleep(60*1000)'), 'deny'],
+  ['REPL sleep(n) of unknown length', R('await sleep(n)'), 'deny'],
+  ['REPL loop with a short sleep', R('while (!done) await sleep(500)'), 'deny'],
+  ['REPL self-calling poll function', R('async function poll(){ await sleep(1000); return poll() }'), 'deny'],
+  ['REPL loop over a short shell sleep', R('while (!done) await ' + sh('sleep 1')), 'deny'],
+  ['REPL $(cmd, ms) form with sleep 60', R("await $('sleep 60', 90000)"), 'deny'],
+  ['REPL Atomics.wait 60 s', R('Atomics.wait(a, 0, 0, 60000)'), 'deny'],
+  ['REPL Atomics.wait without a limit', R('Atomics.wait(a, 0, 0)'), 'deny'],
+  ['REPL Atomics.wait 1 s', R('Atomics.wait(a, 0, 0, 1000)'), 'allow'],
+  ['REPL shell sleep moved to background by .timeout, not awaited', R(sh('sleep 120') + '.timeout(1000)'), 'allow'],
+  ['REPL shell sleep not awaited, .then', R(sh('sleep 120') + '.then(log)'), 'allow'],
+  ['REPL shell sleep awaited through .then', R('await ' + sh('sleep 120') + '.then(log)'), 'deny'],
+  ['REPL long sleep only in a line comment', R('// await sleep(60000)\nlog(1)'), 'allow'],
+  ['REPL shell sleep only in a block comment', R('/* await ' + sh('sleep 120') + ' */ log(1)'), 'allow'],
+  ['REPL setTimeout not awaited', R('setTimeout(check, 60000)'), 'allow'],
+  ['REPL awaited shell sleep capped by .timeout(3000) (moves to background)', R('await ' + sh('sleep 120') + '.timeout(3000)'), 'allow'],
+  ['REPL awaited shell sleep with a long .timeout still waits', R('await ' + sh('sleep 120') + '.timeout(600000)'), 'deny'],
+  ['REPL loop elsewhere, short sleep after it (one-line loop)', R('for (const x of xs) log(x);\nawait sleep(3000);'), 'allow'],
+  ['REPL loop elsewhere, short sleep after it (braced loop)', R('for (const x of xs) { log(x); }\nawait sleep(3000);'), 'allow'],
+  ['REPL .then on an agent call, short sleep after it', R('tools.Agent(a).then(r => log(r));\nawait sleep(3000);'), 'allow'],
+  ['REPL loop of curl calls, then a short shell sleep after it', R('for (const u of urls) { await ' + sh('curl -s x') + '; }\nawait ' + sh('sleep 3') + ';'), 'allow'],
+  ['REPL short shell sleep inside a braced loop', R('for (let i = 0; i < 9; i++) { if (ok()) break; await ' + sh('sleep 2') + '; }'), 'deny'],
+  ['REPL short sleep after a nested block inside the loop', R('while (!ok) { if (a) { log(1); } await sleep(2000); ok = check(); }'), 'deny'],
+  ['Bash sleep 120', S('Bash', 'sleep 120'), 'deny'],
+  ['Bash short sleep then ls', S('Bash', 'sleep 2 && ls'), 'allow'],
+  ['Bash wait loop', S('Bash', 'while ! curl -s x; do sleep 5; done'), 'deny'],
+  ['Bash ping -n 60', S('Bash', 'ping -n 60 127.0.0.1'), 'deny'],
+  ['Bash ping -t', S('Bash', 'ping -t 127.0.0.1'), 'deny'],
+  ['Bash ping -n 4 (a quick check)', S('Bash', 'ping -n 4 127.0.0.1'), 'allow'],
+  ['Bash bare timeout 60 (Windows wait)', S('Bash', 'timeout 60'), 'deny'],
+  ['Bash timeout /t -1', S('Bash', 'timeout /t -1'), 'deny'],
+  ['Bash timeout 60 node build.js (a deadline, not a wait)', S('Bash', 'timeout 60 node build.js'), 'allow'],
+  ['Bash sleep infinity', S('Bash', 'sleep infinity'), 'deny'],
+  ['Bash tail -f', S('Bash', 'tail -f build.log'), 'deny'],
+  ['Bash watch', S('Bash', 'watch git status'), 'deny'],
+  ['Bash background until-loop', S('Bash', 'until ready; do sleep 1; done', true), 'allow'],
+  ['Bash echo of the word sleep', S('Bash', 'echo "sleep 99"'), 'allow'],
+  ['Bash git log --grep sleep', S('Bash', 'git log --grep sleep'), 'allow'],
+  ['Bash rg sleep', S('Bash', 'rg sleep'), 'allow'],
+  ['Bash heredoc body with sleep', S('Bash', "cat <<'EOF'\nsleep 99\nEOF"), 'allow'],
+  ['Bash a # inside a URL does not hide a later sleep', S('Bash', 'curl http://x/#a; sleep 60'), 'deny'],
+  ['PowerShell Start-Sleep -Seconds 60', S('PowerShell', 'Start-Sleep -Seconds 60'), 'deny'],
+  ['PowerShell Start-Sleep 60 (positional)', S('PowerShell', 'Start-Sleep 60'), 'deny'],
+  ['PowerShell Wait-Process', S('PowerShell', 'Wait-Process -Name cargo'), 'deny'],
+  ['PowerShell Wait-Job', S('PowerShell', 'Wait-Job -Id 1'), 'deny'],
+  ['PowerShell Get-Content -Wait', S('PowerShell', 'Get-Content build.log -Wait'), 'deny'],
+  ['PowerShell Wait-Job in the background', S('PowerShell', 'Wait-Job -Id 1', true), 'allow'],
+  ['Serena shell rtk sleep 45', S('mcp__serena__execute_shell_command', 'rtk sleep 45'), 'deny'],
+  ['Serena shell rtk proxy sleep 60', S('mcp__serena__execute_shell_command', 'rtk proxy sleep 60'), 'deny'],
+  ['Serena shell rtk tail -f', S('mcp__serena__execute_shell_command', 'rtk tail -f build.log'), 'deny'],
+  ['Serena shell rtk git status', S('mcp__serena__execute_shell_command', 'rtk git status'), 'allow'],
+  ['Read is never touched', {tool_name: 'Read', tool_input: {file_path: 'x'}}, 'allow'],
+  // Review 2026-12-18 (Codex Astra xhigh, each verified on the round-4 hook): wrong blocks.
+  ['REPL finished Promise, then an un-awaited setTimeout', R('await new Promise(r => r()); setTimeout(check, 60000)'), 'allow'],
+  ['REPL un-awaited setTimeout inside a loop', R('for (const x of xs) setTimeout(() => go(x), 100)'), 'allow'],
+  ['REPL do-while that ended, short sleep after it', R('do { log(1) } while (false)\nawait sleep(1000)'), 'allow'],
+  ['REPL sleep inside a do-while', R('do { await sleep(1000) } while (!ok())'), 'deny'],
+  ['REPL class method named sleep is a declaration', R('class Clock { sleep(ms) {} } log(1)'), 'allow'],
+  ['REPL function named sleep is a declaration', R('function sleep(ms) { return 1 } log(1)'), 'allow'],
+  ['REPL sleep(2 * 1000) is 2 s', R('await sleep(2 * 1000)'), 'allow'],
+  ['PowerShell foreach that ended, short Start-Sleep after it', S('PowerShell', 'foreach ($x in $xs) { Write-Output $x }; Start-Sleep 2'), 'allow'],
+  ['PowerShell Start-Sleep inside a foreach', S('PowerShell', 'foreach ($x in $xs) { Start-Sleep 2 }'), 'deny'],
+  ['Bash heredoc with a redirection after the delimiter', S('Bash', "cat <<'EOF' > example.sh\nsleep 60\nEOF"), 'allow'],
+  ['Bash heredoc with a redirection before the delimiter', S('Bash', "cat > example.sh <<EOF\nsleep 60\nEOF"), 'allow'],
+  // Review: real waits that passed.
+  ['Bash bash -lc with a long sleep', S('Bash', "bash -lc 'sleep 60'"), 'deny'],
+  ['Bash bash -c with a short sleep', S('Bash', 'bash -c "sleep 2"'), 'allow'],
+  ['Serena shell pwsh -Command Start-Sleep 60', S('mcp__serena__execute_shell_command', 'rtk proxy pwsh -NoProfile -Command "Start-Sleep 60"'), 'deny'],
+  ['PowerShell powershell -Command Start-Sleep -Seconds 45', S('PowerShell', 'powershell -Command "Start-Sleep -Seconds 45"'), 'deny'],
+  ['Bash timeout 90 sleep 60 (a deadline around a wait)', S('Bash', 'timeout 90 sleep 60'), 'deny'],
+  ['Bash timeout 10 sleep 60 (the deadline ends it after 10 s)', S('Bash', 'timeout 10 sleep 60'), 'allow'],
+  ['REPL awaited Promise.all around a shell sleep, $(cmd, ms) form', R("await Promise.all([$('sleep 60', 90000)])"), 'deny'],
+  ['REPL awaited Promise.all around a shell sleep, template form', R('await Promise.all([' + sh('sleep 120') + ', ' + sh('ls') + '])'), 'deny'],
+  ['REPL Promise.all around a shell sleep, not awaited', R('const p = Promise.all([' + sh('sleep 120') + ']); log(1)'), 'allow'],
+  ['PowerShell ping.exe with a full Windows path', S('PowerShell', 'C:\\Windows\\System32\\ping.exe -n 60 127.0.0.1'), 'deny'],
+  ['PowerShell ping.exe -n 60', S('PowerShell', 'ping.exe -n 60 127.0.0.1'), 'deny'],
+  ['Bash sleep.exe 60', S('Bash', 'sleep.exe 60'), 'deny'],
+  ['Bash /usr/bin/sleep 60', S('Bash', '/usr/bin/sleep 60'), 'deny'],
+  ['Bash timeout.exe /t 60', S('Bash', 'timeout.exe /t 60'), 'deny'],
+  ['REPL setInterval 15 * 1000', R('setInterval(check, 15 * 1000)'), 'deny'],
+  ['REPL setInterval 2 * 1000', R('setInterval(tick, 2 * 1000)'), 'allow'],
+];
+
+const A = (o, agent_id) => Object.assign(o, {agent_id});
+const sequences = [
+  ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
+  ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
+  ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
+  ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
+  ['script still running after 11 minutes: the Poll keeps waiting', [[R('log(1)', 'q5', 'a'), T0, 'allow'], [P('q5'), T0 + 660000, 'allow']]],
+  ['a start with no end is forgotten after 2 hours', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
+  ['a forgotten start does not come back with a new script', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
+  ['two scripts: the first ends, the second still runs', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [P('q8'), T0 + 3500, 'deny']]],
+  ['two scripts ending in the other order', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [P('q9'), T0 + 3500, 'deny']]],
+  ['the same end seen twice counts once', [[R('log(1)', 'q10', 'a'), T0, 'allow'], [R('log(2)', 'q10', 'b'), T0 + 100, 'allow'], [RP('q10', 'a'), T0 + 2000, 'allow'], [RP('q10', 'a'), T0 + 2100, 'allow'], [P('q10'), T0 + 2500, 'allow']]],
+  ['an end for an unknown script changes nothing', [[R('log(1)', 'q11', 'a'), T0, 'allow'], [RP('q11', 'zzz'), T0 + 2000, 'allow'], [P('q11'), T0 + 2500, 'allow']]],
+  ['a blocked REPL does not open a Poll', [[R('await sleep(60000)', 'q12', 'a'), T0, 'deny'], [P('q12'), T0 + 500, 'deny']]],
+  ['sessions are separate', [[R('log(1)', 'q13', 'a'), T0, 'allow'], [P('q14'), T0 + 500, 'deny'], [P('q13'), T0 + 700, 'allow']]],
+  ['a new REPL after an ended one opens Poll again', [[R('log(1)', 'q15', 'a'), T0, 'allow'], [RP('q15', 'a'), T0 + 1000, 'allow'], [R('log(2)', 'q15', 'b'), T0 + 5000, 'allow'], [P('q15'), T0 + 5500, 'allow']]],
+  ['two agents in one session are separate callers (agent_id)', [[A(R('log(1)', 'q20', 'a'), 'agA'), T0, 'allow'], [A(R('log(2)', 'q20', 'b'), 'agB'), T0 + 100, 'allow'], [A(RP('q20', 'b'), 'agB'), T0 + 3000, 'allow'], [A(P('q20'), 'agA'), T0 + 3500, 'allow'], [A(P('q20'), 'agB'), T0 + 4000, 'deny']]],
+  ['the end of an agent script does not end a main-session script with the same id', [[R('log(1)', 'q22', 'a'), T0, 'allow'], [A(RP('q22', 'a'), 'agC'), T0 + 1000, 'allow'], [P('q22'), T0 + 1500, 'allow']]],
+  ['the main session does not ride on an agent script', [[A(R('log(1)', 'q23', 'a'), 'agD'), T0, 'allow'], [P('q23'), T0 + 500, 'deny']]],
+  ['Poll replies change nothing: a "settled" event text does not end a script', [[R('log(1)', 'q30', 'a'), T0, 'allow'], [PP('q30', {content: SETTLED}), T0 + 1000, 'allow'], [P('q30'), T0 + 1500, 'allow']]],
+  ['Poll replies change nothing: a status line with pending 0 does not end a script', [[R('log(1)', 'q31', 'a'), T0, 'allow'], [PP('q31', {content: PENDING.replace('pending="1"', 'pending="0"')}), T0 + 1000, 'allow'], [P('q31'), T0 + 1500, 'allow']]],
+  ['Poll replies change nothing: a status line with pending 1 does not open a Poll', [[PP('q32', {content: PENDING}), T0, 'allow'], [P('q32'), T0 + 500, 'deny']]],
+  ['old-style calls without tool_use_id still pair', [[R('log(1)', 'q33'), T0, 'allow'], [P('q33'), T0 + 500, 'allow'], [RP('q33'), T0 + 1000, 'allow'], [P('q33'), T0 + 5000, 'deny']]],
+  // Measured live 13:13: a 6 ms script ended 48 ms before the hook saw the Poll sent in the same reply.
+  ['a fast script that ended before its own Poll: the Poll still delivers the result', [[R('log(1)', 'q35', 'a'), T0, 'allow'], [RP('q35', 'a'), T0 + 100, 'allow'], [P('q35'), T0 + 150, 'allow']]],
+  ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
+];
+// Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
+const timed = [
+  ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
+  ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
+  ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
+  ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
+];
+let fail = 0, n = 0;
+for (const [name, input, want] of cases) { n++; const g = run(input); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
+for (const [name, steps] of sequences) { n++; const got = steps.map(([inp, at]) => run(inp, at)); const ok = got.every((g, k) => g.d === steps[k][2] && g.code === 0); if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got.map(g => g.d).join(',') + (ok ? '' : ' (want ' + steps.map(s => s[2]).join(',') + ')')); }
+for (const [name, input, limit] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === 'allow' && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
+// Several hook processes at the same instant (an agent sends several REPL calls in one reply): no start and no end may be lost.
+const par = (inputs, at) => Promise.all(inputs.map(inp => new Promise(res => { const p = spawn(process.execPath, [HOOK], {env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at)})}); p.on('close', res); p.stdin.end(JSON.stringify(inp)); })));
+let wrong = 0;
+for (let k = 0; k < 10; k++) {
+  const sid = 'par' + k; const ids = [1, 2, 3, 4, 5, 6, 7, 8].map(i => 'c' + i);
+  await par(ids.map(id => R('log(1)', sid, id)), T0);
+  await par(ids.slice(0, 7).map(id => RP(sid, id)), T0 + 1000);
+  const a = run(P(sid), T0 + 2000).d; run(RP(sid, 'c8'), T0 + 3000); const b = run(P(sid), T0 + 4000).d;
+  if (a !== 'allow' || b !== 'deny') wrong++;
+}
+n++; if (wrong) fail++; console.log((wrong ? 'FAIL ' : 'PASS ') + 'eight scripts start at the same instant, seven end at the same instant: nothing lost (10 rounds)' + (wrong ? ' -> ' + wrong + ' rounds wrong' : ''));
+console.log(fail ? fail + ' FAILED of ' + n : 'all ' + n + ' passed');
+process.exit(fail ? 1 : 0);

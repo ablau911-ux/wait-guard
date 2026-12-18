@@ -1,0 +1,4 @@
+*-result.json
+*.out.txt
+node_modules/
+.serena/
