@@ -1,0 +1,177 @@
+# Round 6 building plan: a net, then a sorting machine
+
+Written 2026-12-18 15:50 IST by Claude (coordinator). Design by the owner, the same day:
+"maybe we need the script to be multi stage filtering"; "deterministic stages, each stage doing one filter type and check one type of action"; "like fishing net, and then sorting machine".
+
+This file is the spec for the builder. A deviation is reported, not made silently.
+
+## 1. Why
+
+Round 5 catches and judges in one pass over the text. The attack round of 2026-12-18 shows what that costs:
+
+| Source | Result |
+|---|---|
+| Shell attacks (194) | 69 waits pass, 9 harmless calls blocked |
+| Script attacks (170) | 49 waits pass, 18 harmless calls blocked |
+| State attacks (141) | 4 low breaks |
+| Contract and fuzz (514) | 16 waits pass, 1 clock case |
+| Replay of 46,480 real calls | 85 distinct calls blocked, about 8 of them wrongly; no crash; slowest answer 181 ms |
+
+Most passing waits never reached a check: the reader lost its place (a brace in a loop header, a regex literal with a quote, a wrapper it does not know) and the wait was simply not seen. Most wrong blocks come from one rule doing two jobs. Splitting "is there any sign of waiting" from "which kind is it, and what is the answer for that kind" fixes both at the root.
+
+## 2. The shape
+
+```
+event ─▶ Sorter ─▶ Net ─▶ (nothing caught) ─▶ pass, no further work
+                    │
+                    ▼ caught, with its signs
+                 Reader (shell or script) ─▶ items
+                    │
+                    ▼
+                  Belt: station 1 ─▶ station 2 ─▶ … (fixed order, first answer wins)
+                    │
+                    ▼ no station knew it
+                 Unknown bin: pass, with a note, and one line in the unknown list
+```
+
+- **Sorter**: reads the event and names the kind of action: `poll`, `script`, `shell`, `script-end`, `other`. One kind, one belt.
+- **Net**: one cheap test of the raw text against the sign list. It never judges. Its only failure that matters is letting a wait through, so it errs wide.
+- **Reader**: turns the text into items. `ShellReader` gives simple commands with their context; `ScriptReader` gives wait calls and shell snippets with their context. Readers do not judge either.
+- **Station**: one class, one rule, one kind of item. Same input, same answer, always. It answers `pass`, `block`, or "not mine".
+- **Unknown bin**: the catch that no station knew. It passes, and it is written down. That list is the backlog of stations to build, from real catches.
+
+A call can hold many items. The call is blocked if any item is blocked; otherwise it passes; a note is added if any item went to the unknown bin.
+
+## 3. Files
+
+Each file holds one class that owns one rule. No file exists only to pass a call on.
+
+| File | Class | Owns |
+|---|---|---|
+| `wait-guard.mjs` | (entry) | read stdin, run, print the answer, fail open |
+| `src/config.json` | | every number and every word list |
+| `src/HookEvent.mjs` | `HookEvent` | kind of action, caller key, the text to check |
+| `src/Net.mjs` | `Net` | the sign list; `catch(text)` gives the signs found |
+| `src/readers/ShellReader.mjs` | `ShellReader` | shell text to commands (quotes, comments, here-documents, substitutions, loops, background mark, wrappers peeled) |
+| `src/readers/ScriptReader.mjs` | `ScriptReader` | script text to wait calls (strings, templates, regex literals and comments masked; loops; helper functions; constants; shell snippets) |
+| `src/Belt.mjs` | `Belt` | the fixed order of stations for one kind of action |
+| `src/stations/*.mjs` | one per station | one rule each (section 5) |
+| `src/UnknownBin.mjs` | `UnknownBin` | the append-only unknown list |
+| `src/ScriptLog.mjs` | `ScriptLog` | start and end of scripts per caller (round 5 logic, moved as it is) |
+
+The entry loads `HookEvent` and `Net` only. Readers, belt and stations are loaded after the net has caught something, so a call with no sign costs what it costs today.
+
+## 4. The net: signs
+
+All in `config.json`, matched case-insensitively on the raw text (before any reading, so nothing can hide a sign from it):
+
+- pause words: `sleep`, `Start-Sleep`, `Thread.Sleep`, `time.sleep`, `usleep`, `timeout`, `choice`, `waitfor`, `ping`, `Test-Connection`
+- timer words: `setTimeout`, `setInterval`, `Atomics.wait`, `waitForTimeout`
+- follow words: `tail`, `-Wait`, `--follow`, `--watch`, ` watch`, `journalctl`, ` logs `, `inotifywait`, `wait`
+- busy-loop shapes: a loop whose body is empty, `:` or `true`; a loop whose condition reads the clock
+
+The tool `Poll` is always caught. A call that is caught by nothing passes at once.
+
+## 5. The stations
+
+Order matters and is fixed. Numbers come from `config.json` (today: long wait 30,000 ms; interval 5,000 ms).
+
+### Belt for `poll`
+
+| # | Station | Rule | Answer |
+|---|---|---|---|
+| 1 | `PollWithRunningScript` | a script of this caller has a start with no end, younger than 2 h; or the last start is 0 to 3 s old | pass |
+| 2 | `PollAfterEnd` | a script of this caller ended in the last 60 s and no Poll was passed for that end yet | pass, once per end |
+| 3 | `PollWithNothingRunning` | everything else | block |
+
+Clock rule for all three: a start or end with a time later than now is ignored (closes the "clock moved back" breaks). An id that is not text is stored as its JSON text (closes the numeric-id breaks).
+
+### Belt for one shell command
+
+| # | Station | Rule | Answer | Examples |
+|---|---|---|---|---|
+| 1 | `BackgroundJob` | `run_in_background` is true, or the command (or its group) ends with `&`, or it is the body of `Start-Job` | pass | `sleep 60 &`; `(sleep 120; touch x) &` |
+| 2 | `MentionOnly` | every sign sits in data: a quoted argument of a command that does not run its arguments, a here-document that is not fed to a shell, a comment | pass | `git commit -m "... sleep 60 ..."`; `echo 'tail -f x'` |
+| 3 | `EndlessFollow` | a follow or watch command from the list, in the foreground | block | `tail -f`, `Get-Content -Wait`, `journalctl -f`, `docker logs -f`, `kubectl logs -f`, `gh run watch`, `gh pr checks --watch`, `kubectl wait`, `inotifywait`, `waitfor`, `ping -t` |
+| 4 | `BusyLoop` | a loop with no pause whose body does nothing or only tests | block | `until [ -f x ]; do :; done` |
+| 5 | `PauseInLoop` | a pause inside a loop where the count cannot be read, or count times pause is 30 s or more | block | `while ! curl ...; do sleep 2; done`; `for i in {1..30}; do sleep 2; done` (60 s) |
+| 6 | `PauseOfUnknownLength` | a pause whose length cannot be read after constants, arithmetic and line joins are resolved | block | `sleep $N` with no value for N in the command |
+| 7 | `LongPause` | the fixed pauses of the whole call, added up, reach 30 s | block | `sleep 45`; `sleep 20; sleep 20`; `timeout /t 60`; `ping -n 60 host`; `Start-Sleep 25; Start-Sleep 25` |
+| 8 | `ShortPause` | fixed pauses that add up to less than 30 s, loops included | pass | `sleep 2`; `for i in 1 2 3; do sleep 1; done` (3 s) |
+
+Stations 5 to 8 share one fact from the reader: for every pause, its length (a number or "not readable") and how many times it runs (a number or "not readable"). The reader computes it; each station only compares.
+
+**Peeling wrappers** is the reader's job, before the belt: `sudo`, `!`, `env`, `VAR=x`, `nice`, `nohup`, `time`, `command`, `stdbuf`, `rtk`, `rtk proxy`, `rtk bypass`, `timeout N` (a deadline under 30 s makes what it guards short), `xargs`, `eval`, `ssh host`, `wsl`, and shells with their flags (`bash|sh|zsh -c|-lc|-ec`, `pwsh|powershell -c|-Command` with other flags before it, `cmd /c` and `cmd //c`, with or without quotes, here-document and here-string as the script). Inline code of another language (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`) is read for its own pause words with a plain number: `time.sleep(60)`, `setTimeout(..., 60000)`, `sleep(60)`.
+
+Reader facts that closed breaks depend on: a brace inside a loop header (`{1..30}`, `${PORT}`, `Where-Object { }`) is not a loop body; PowerShell `do { } until/while ( )`, `ForEach-Object { }` and `% { }` are loops; `$(( ))` is arithmetic and `<<` inside it is not a here-document; a backslash before a quote outside quotes escapes it; `#` starts a comment after `;` too; `<# #>` is a block comment; backslash-newline joins lines; `$( )` and backticks run their content, also inside double quotes.
+
+### Belt for one wait in a script
+
+| # | Station | Rule | Answer | Examples |
+|---|---|---|---|---|
+| 1 | `MentionOnly` | the sign sits in a string, a template, a regex literal or a comment that is not run as shell | pass | writing a file whose text says `sleep(60000)` |
+| 2 | `TimerAsLimit` | a timer inside `Promise.race` / `Promise.any` next to at least one member that is not a timer | pass | `Promise.race([build(), sleep(60000)])` |
+| 3 | `LongInterval` | `setInterval` of 5 s or more, or of unreadable length | block | `setInterval(check, 1e4)` |
+| 4 | `BusyLoop` | a loop that only reads the clock or has an empty body | block | `while (Date.now() < end) {}` |
+| 5 | `PauseInLoop` | as the shell rule | block | `while (!up && tries < 20) { ...; await sleep(8000) }` (160 s) |
+| 6 | `PauseOfUnknownLength` | as the shell rule | block | `await sleep(ms)` with no value for ms in the script |
+| 7 | `LongPause` | fixed pauses of the whole script, added up, reach 30 s; a shell snippet's pauses count in the same sum | block | `await sleep(45000)`; three `sleep(20000)` |
+| 8 | `ShortPause` | less than 30 s in all | pass | `await sleep(1500)`; `for (i<4) { key('Tab'); await sleep(500) }` (2 s) |
+
+What `ScriptReader` must resolve so the stations can compare: number forms (`6e4`, `0x..`, `1_000`, sums and products of literals, `n` suffix); a constant defined once in the script as a number; a default parameter value; `Math.min(x, N)` (N is the length); a conditional of two numbers (the larger); helper functions that only pause (`const delay = ms => new Promise(r => setTimeout(r, ms))`, `function pause(ms) { return sleep(ms) }`) at each call site; aliases of `sleep` (`const s = sleep`, `sleep.call`, `(0, sleep)(…)`, `[sleep][0](…)`, `sleep?.(…)`, destructured from `self`/`globalThis`); a promise stored and awaited later; `for await`, unbraced loops, `.map`/`.reduce` chains over a pause; recursion by reference (`.then(tick)`, `setTimeout(tick, …)`); a regex literal (decided by the token before the slash), so a quote in it opens no string; template interpolation `${ }` is code. A function named like a method it calls (`start` calling `server.start()`) is not recursion. `.timeout(ms)` under 30 s anywhere in a shell call's chain makes that call short. Shell snippets (`$\`…\``, `$("…")`, `tools.Bash({command})`, `tools.PowerShell({command})`) go through `ShellReader` and the shell belt, with the loop count of the place they stand in; a snippet with an interpolated pause length is of unknown length unless the value resolves.
+
+### `script-end` and `other`
+
+`script-end` (PostToolUse or PostToolUseFailure for `REPL`): `ScriptLog` appends the end. Nothing is printed. `other`: nothing.
+
+## 6. The answer
+
+- **block**: the round 5 deny JSON; the reason ends with `[station: <Name>] <short reason>`.
+- **pass**: nothing is printed.
+- **pass with a note** (unknown bin): one JSON line is appended to `<state dir>/unknown.jsonl`: time, tool, signs, the first 300 characters of the item. Whether a note can also reach the agent through the hook's answer without blocking is measured first (section 9, step 1); if it cannot, the list alone is the note.
+- `node wait-guard.mjs --explain` prints `{kind, signs, items:[{text, station, bin}], bin}` for the event on stdin and nothing else. Tests use it to check which station answered.
+
+Contract kept from round 5: exit 0 always; valid JSON or nothing on stdout; nothing on stderr; fail open on its own errors; never delete or rewrite a file; state is append-only; input over 1 MB passes.
+
+Speed: a call the net does not catch answers as fast as today (about 40 ms); a caught call under 150 ms for ordinary sizes; 1 MB of input under 2 s.
+
+## 7. Decisions in this plan that are mine and wait for the owner's word
+
+| # | Question | In this plan | The other way |
+|---|---|---|---|
+| D1 | A short pause inside a loop with a readable count (4 clicks, 0.5 s apart) | passes when count times pause is under 30 s | round 5 blocks every pause in every loop |
+| D2 | Several pauses in one call | added up; 30 s in all blocks | round 5 looks at each one alone |
+| D3 | A script that starts and never reports its end | its caller may Poll for 2 h (as round 5) | a shorter time |
+| D4 | Other tools that can wait (`ctx_execute`, `ctx_batch_execute`, `Monitor`, `browser_wait`, tools called from inside a script) | not in round 6; measured in step 1, built as round 7 | add them now |
+| D5 | Foreground watch tools (`tsc --watch`, `npm run watch`) | unknown bin (pass, listed) | block |
+
+Tests for D1 and D2 are written to this plan; if he decides the other way, those tests change before the build.
+
+## 8. Tests (written by the coordinator before the build; the builder writes none)
+
+1. `wait-guard.test.mjs`: the 117 round 5 cases. They stay as they are, except the cases that state the old D1 rule, which are listed and changed in one commit that names the decision.
+2. `break/*.break.test.mjs`: every BREAK line of 2026-12-18 must become HOLD. A break test is never edited to pass; a test judged wrong is reported with the reason.
+3. `stations.test.mjs` (new): for every station, known inputs with the expected station name and bin, read through `--explain`. Each new case is seen red on round 5 first.
+4. `break/replay-history.mjs` on the last 48 h: the wrong blocks found on 2026-12-18 pass; the right ones still block; no crash; no answer over 2 s.
+
+Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-guard.mjs`.
+
+## 9. Steps
+
+1. Measure (coordinator): does a note in a PreToolUse answer reach the agent without blocking; do hooks fire for a tool called from inside a script; the input shape of `ctx_execute` and `ctx_batch_execute`.
+2. Tests of section 8 written and seen red (coordinator).
+3. Build on branch `round-6-net-and-sorter` (builder: Codex `gpt-6.3-astra`, xhigh; product code only).
+4. Run all tests (coordinator). A failure goes back to the builder with the failing case, once; a second failing round means this plan is wrong and is fixed first.
+5. Review by a different agent (read-only), then by the coordinator.
+6. Install: the folder is copied to `~/.claude/hooks/wait-guard/`, the four entries in `settings.json` point at its `wait-guard.mjs`, the old single file stays until the live check passes.
+7. Live check in a running session: a lone Poll is blocked, `sleep 45` is blocked, a short pause passes, a Poll with a running script passes.
+
+## 10. Not in round 6
+
+- A clock or repeat check after the call. Measured on 2026-12-18: of 17,655 timed calls, 16 ran 30 s or more and passed, and all 16 were real work. Nothing to catch yet.
+- Other tools that can wait (D4).
+- Any clean-up of temp folders or old state files. The hook deletes nothing; leftovers are listed for the owner.
+
+## Work log
+
+- 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
