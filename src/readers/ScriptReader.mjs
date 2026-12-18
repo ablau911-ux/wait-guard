@@ -185,7 +185,15 @@ export class ScriptReader {
   collect() {
     const { words: w, pairs, ends } = this;
     const assigned = new Set();
+    const parallel = [];
+    this.initializers = new Map();
+    this.members = new Map();
     for (let i = 0; i < w.length; i++) {
+      if (w[i] === 'Promise') {
+        if (w[i - 1] === 'new' && w[i + 1] === '(') this.resolverTimers(i);
+        if (w[i + 1] === '.' && js.parallel.includes(w[i + 2]) &&
+            w[i + 3] === '(' && pairs[i + 3]) parallel.push(i);
+      }
       if (w[i] === 'await') this.awaited.add(w[i + 1]);
       if (w[i] === '++' || w[i] === '--' || w[i] === '+=' || w[i] === '-=') {
         this.constants.delete(w[i - 1]);
@@ -201,16 +209,60 @@ export class ScriptReader {
       }
       if (!identifier.test(name) || i + 1 >= w.length) continue;
       if (assigned.has(name)) {
+        this.initializers.delete(name);
         this.constants.delete(name);
         this.aliases.delete(name);
         continue;
       }
       assigned.add(name);
       const end = ends[i + 1];
+      if (w[i + 1] !== 'await') this.initializers.set(name, [i + 1, end]);
       if (w[i + 1] === 'sleep' || this.aliases.has(w[i + 1])) this.aliases.set(name, 'sleep');
       if (end > i + 1 && js.declarations.includes(w[i - 2])) {
         const value = this.value([i + 1, end], this.constants);
         if (typeof value === 'string' || Number.isFinite(value)) this.constants.set(name, value);
+      }
+    }
+    for (const i of parallel) this.parallel(i);
+  }
+
+  initializer(start, end) {
+    const range = end === start + 1 && this.initializers.get(this.words[start]);
+    return range && range[0] < start ? range : [start, end];
+  }
+
+  // Mark the actual expressions before walking them. An array, map or
+  // individual promise may be stored in a variable before the join.
+  parallel(i) {
+    const { words: w, pairs } = this;
+    const arg = this.parts(i + 3)[0];
+    if (!arg) return;
+    const [a, b] = this.initializer(...arg);
+    const list = w[a] === '[' && pairs[a] === b - 1;
+    const members = list ? this.parts(a) : [[a, b]];
+    const awaited = this.isAwaited(i, {});
+    for (const [first, last] of members) {
+      const spread = w[first] === '.' && w[first + 1] === '.' && w[first + 2] === '.';
+      const [start, end] = this.initializer(spread ? first + 3 : first, last);
+      if (end <= start || (members.length === 1 && list && start === first)) continue;
+      this.members.set(start, { join: i, end, awaited, mapEnd: !list || spread ? end : undefined });
+    }
+  }
+
+  // Sibling timers scheduled on the same resolver represent one wait.
+  // Skip nested callbacks: a timer started by another timer is sequential.
+  resolverTimers(i) {
+    const { words: w, pairs } = this;
+    const first = i + 2;
+    const params = w[first] === 'function' ? first + 1 : first;
+    const close = w[params] === '(' ? pairs[params] : params;
+    const resolve = w[params] === '(' ? w[params + 1] : w[params];
+    const body = close + (w[close + 1] === '=>' ? 2 : 1);
+    if (w[body] !== '{' || !identifier.test(resolve)) return;
+    for (let k = body + 1; k < pairs[body]; k++) {
+      if (pairs[k] > k) k = pairs[k];
+      else if (w[k] === 'setTimeout' && w[k + 1] === '(' && w[k + 2] === resolve && w[k + 3] === ',') {
+        this.members.set(k, { join: i, end: pairs[k + 1] + 1 });
       }
     }
   }
@@ -307,9 +359,13 @@ export class ScriptReader {
       if (executor) this.invoke(executor, [], { ...context, promise: true });
       return { end: this.pairs[i + 1], promise: true };
     }
-    if (w[i + 1] !== '.' || !js.promiseLists.includes(w[i + 2]) || w[i + 3] !== '(') return;
+    if (w[i + 1] !== '.' || w[i + 3] !== '(') return;
+    const end = this.pairs[i + 3];
+    const awaited = this.isAwaited(i, context);
+    if (js.parallel.includes(w[i + 2])) return { end, awaited };
+    if (!js.race.includes(w[i + 2])) return;
     let limit = context.limit;
-    if (js.race.includes(w[i + 2]) && w[i + 4] === '[') {
+    if (w[i + 4] === '[') {
       limit ||= this.parts(i + 4).some(([a, b]) => {
         for (let k = a; k < b; k++) {
           if (Object.hasOwn(js.pauseArgs, w[k]) || this.aliases.has(w[k]) || this.functions.get(w[k])?.timer) return false;
@@ -317,20 +373,62 @@ export class ScriptReader {
         return true;
       });
     }
-    return { end: this.pairs[i + 3], awaited: this.isAwaited(i, context), limit };
+    return { end, awaited, limit };
   }
 
   iteration(i, context) {
     const w = this.words;
     if (w[i - 1] !== '.' || w[i + 1] !== '(') return;
     let times = NaN;
-    if (w[i - 2] === ']') times = this.parts(this.pairs[i - 2]).length;
+    const [, finish] = this.initializer(i - 2, i - 1);
+    const inputs = w[finish - 1] === ']' ? this.parts(this.pairs[finish - 1]) : undefined;
+    if (inputs) times = inputs.length;
     if (w[i - 2] === ')') {
       const open = this.pairs[i - 2];
       if (w[open - 1] === 'from' && w[open + 2] === 'length') times = this.number([open + 4, open + 5], context.values);
       if (w[open - 1] === 'Array') times = this.number(this.parts(open)[0], context.values);
     }
-    return { end: this.pairs[i + 1], loop: true, count: context.count * times };
+    const end = this.pairs[i + 1];
+    // A parallel map keeps the enclosing loop count. Its own length
+    // never multiplies the elapsed time.
+    if (w[i] === 'map' && end + 1 === context.mapEnd) {
+      if (times === 0) return { end, skip: true };
+      return this.parallelMap(i, end, inputs, context);
+    }
+    return { end, loop: true, count: context.count * times };
+  }
+
+  parallelMap(i, end, inputs, context) {
+    const { words: w, pairs } = this;
+    const callback = i + 2;
+    const direct = callback + 1 === end;
+    const name = this.aliases.get(w[callback]) ?? w[callback];
+    let fn = direct && this.functions.get(name);
+    if (direct && !fn && name === 'sleep') {
+      let ms = inputs ? 0 : NaN;
+      for (const arg of inputs ?? []) ms = Math.max(ms, this.number(arg, context.values));
+      const { loop, count, branch, limit } = context;
+      this.items.push({ type: 'pause', loop, count, branch, limit, ms, text: this.text(i, end + 1) });
+      return { end };
+    }
+
+    // The longest delay need not come from the largest input. Use the
+    // helper reader for each literal argument when the callback takes one.
+    if (!direct && inputs) {
+      const param = w[callback] === 'async' ? callback + 1 : callback;
+      const arrow = w[param] === '(' ? pairs[param] + 1 : param + 1;
+      if (w[arrow] === '=>') {
+        const parameters = w[param] === '(' ? this.parts(param) : [[param, arrow]];
+        if (parameters.length) fn = { parameters, start: arrow + 1, end };
+      }
+    }
+    if (!fn) return { end };
+    const group = { parent: context.branch, longest: 0 };
+    for (const input of inputs ?? [undefined]) {
+      const branch = { group, elapsed: 0 };
+      this.invoke(fn, [input], { ...context, branch });
+    }
+    return { end, skip: true };
   }
 
   invoke(fn, args, context) {
@@ -378,8 +476,8 @@ export class ScriptReader {
     const range = this.parts(open)[js.pauseArgs[name] + offset];
     const duration = !range && name === 'setTimeout' ? 0 : this.number(range, context.values);
     const type = name === 'setInterval' ? 'interval' : 'pause';
-    const { count, loop, limit } = context;
-    this.items.push({ type, count, loop, limit, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
+    const { count, loop, limit, branch } = context;
+    this.items.push({ type, count, loop, limit, branch, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
   }
 
   snippet(i, context) {
@@ -409,7 +507,7 @@ export class ScriptReader {
       }
     }
     const reader = new ShellReader();
-    const place = { count: context.count, loop: context.loop };
+    const place = { count: context.count, loop: context.loop, branch: context.branch };
     const items = reader.read(command, place);
     if (deadline < config.waitMs) reader.cap(0, deadline, place);
     for (const item of items) this.items.push(item);
@@ -418,9 +516,18 @@ export class ScriptReader {
   walk(start, end, context) {
     const { words: w } = this;
     const scopes = [];
+    const groups = new Map();
     for (let i = start; i < end; i++) {
       if (--this.budget < 0) throw new RangeError('expansion limit');
       while (scopes.length && scopes.at(-1).end <= i) context = scopes.pop().parent;
+      const member = this.members.get(i);
+      if (member) {
+        // A helper may run several times. Each invocation has its own joins.
+        if (!groups.has(member.join)) groups.set(member.join, { parent: context.branch, longest: 0 });
+        const branch = { group: groups.get(member.join), elapsed: 0 };
+        scopes.push({ end: member.end, parent: context });
+        context = { ...context, branch, awaited: context.awaited || member.awaited, mapEnd: member.mapEnd };
+      }
       const word = w[i];
       const fn = this.definitions.get(i);
       if (fn) {
@@ -434,7 +541,9 @@ export class ScriptReader {
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
       else if (word === '$' || word === 'tools') this.snippet(i, context);
       else if (word === '(') this.pause(i, context);
-      if (scope?.end > i) {
+      if (scope?.skip) {
+        i = scope.end;
+      } else if (scope?.end > i) {
         scopes.push({ end: scope.end, parent: context });
         context = { ...context, ...scope };
       }

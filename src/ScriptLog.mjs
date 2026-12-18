@@ -1,14 +1,13 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { config } from './HookEvent.mjs';
 
 export class ScriptLog {
   constructor(event) {
-    this.event = event;
     this.path = event.logPath();
   }
 
   read() {
-    const state = { open: new Map(), lastStart: -Infinity, ends: [] };
+    const state = { open: new Map(), lastStart: -Infinity };
     if (!this.path) return state;
     let log;
     try {
@@ -18,9 +17,11 @@ export class ScriptLog {
       return state;
     }
 
-    let offset = 0;
-    for (const line of log.split('\n')) {
-      offset += line.length + 1;
+    // Scan in file order without allocating an array of every line.
+    for (let from = 0; from < log.length;) {
+      const next = log.indexOf('\n', from);
+      const line = log.slice(from, next < 0 ? log.length : next);
+      from += line.length + 1;
       if (!line) continue;
       let row;
       try {
@@ -30,27 +31,15 @@ export class ScriptLog {
       }
       if (!Array.isArray(row) || row.length !== config.recordFields) continue;
       const [kind, id, at] = row;
-      if (typeof id !== 'string' || !Number.isFinite(at) || at > this.event.now) continue;
+      if (typeof id !== 'string' || !Number.isFinite(at)) continue;
       if (kind === config.records.script) {
-        state.open.set(id, at);
-        state.lastStart = Math.max(state.lastStart, at);
+        // Keep the youngest open start per id, even after a clock change.
+        state.open.set(id, Math.max(state.open.get(id) ?? -Infinity, at));
+        state.lastStart = at;
+      } else if (kind === config.records['script-end']) {
+        state.open.delete(id);
       }
-      if (kind === config.records['script-end'] && state.open.delete(id)) state.ends.push({ at, offset });
     }
     return state;
-  }
-
-  claim(offset) {
-    // A log position identifies one matched END, even for reused ids or equal times.
-    // Exclusive creation lets only one of two simultaneous Polls claim it.
-    const path = this.path + '.' + offset + '.poll';
-    if (this.event.explain) return !existsSync(path);
-    try {
-      appendFileSync(path, String(this.event.now) + '\n', { flag: 'ax' });
-      return true;
-    } catch (error) {
-      if (error.code === 'EEXIST') return false;
-      throw error;
-    }
   }
 }

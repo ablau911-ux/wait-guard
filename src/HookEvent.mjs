@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { JsonId } from './JsonId.mjs';
 
 export const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
 
@@ -37,19 +38,27 @@ export class HookEvent {
     if (!kind || this.explain) return;
     const path = this.logPath();
     if (!path) return;
-    const { tool_use_id: id = '' } = this.raw;
-    const record = [kind, typeof id === 'string' ? id : JSON.stringify(id), this.now];
+    const record = [kind, JsonId.encode(this.raw.tool_use_id), this.now];
     mkdirSync(this.dir, { recursive: true });
-    // A partial append cannot swallow the next record.
-    appendFileSync(path, '\n' + JSON.stringify(record));
+    // One O_APPEND write, including the separator, even for a large id.
+    // A torn previous record cannot swallow the new one.
+    appendFileSync(path, Buffer.from('\n' + JSON.stringify(record)));
   }
 
   logPath() {
     const { session_id, agent_id, transcript_path } = this.raw;
     if (typeof session_id !== 'string' || !session_id) return '';
     const prefix = session_id.slice(0, config.prefixChars).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const identity = JSON.stringify({ session_id, agent_id, transcript_path });
-    const hash = createHash('sha256').update(identity).digest('hex').slice(0, config.hashChars);
-    return join(this.dir, prefix + '-' + hash + '.log');
+    try {
+      // Preserve the existing outer field order and sort only nested values.
+      const caller = { session_id, agent_id, transcript_path };
+      const identity = JSON.stringify(caller, (key, value) =>
+        value === caller ? caller : JsonId.sorted(key, value));
+      const hash = createHash('sha256').update(identity).digest('hex').slice(0, config.hashChars);
+      return join(this.dir, prefix + '-' + hash + '.log');
+    } catch {
+      // An unserialisable caller supplies no evidence for a Poll.
+      return '';
+    }
   }
 }

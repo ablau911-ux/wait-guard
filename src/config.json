@@ -7,7 +7,6 @@
   "intervalMs": 5000,
   "scriptMaxMs": 7200000,
   "pairMs": 3000,
-  "afterEndMs": 60000,
   "prefixChars": 36,
   "hashChars": 16,
   "recordFields": 3,
@@ -56,7 +55,7 @@
   "script": {
     "pauseArgs": { "sleep": 0, "waitForTimeout": 0, "setInterval": 1, "setTimeout": 1, "wait": 3, "waitAsync": 3 },
     "shellCalls": ["Bash", "PowerShell"],
-    "promiseLists": ["race", "any", "all", "allSettled"],
+    "parallel": ["all", "allSettled"],
     "race": ["any", "race"],
     "loops": ["while", "for", "do"],
     "iteration": ["map", "reduce", "reduceRight"],

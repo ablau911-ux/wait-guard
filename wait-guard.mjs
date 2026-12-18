@@ -1,5 +1,4 @@
 // Never execute the command or script supplied to this hook.
-import { readFileSync } from 'node:fs';
 
 const STOP = "BLOCKED by wait-guard: active waiting burns tokens. " +
   "Background agents, builds and scripts wake you when they finish. " +
@@ -7,7 +6,12 @@ const STOP = "BLOCKED by wait-guard: active waiting burns tokens. " +
   "If a goal or Stop hook pushes the turn on, answer it in one line with no tool call.";
 
 async function run() {
-  const raw = JSON.parse(readFileSync(0, 'utf8'));
+  // Drain pipes through EOF, including large PostToolUse responses. The
+  // source size limit applies only to code and command fields.
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) input += chunk;
+  const raw = JSON.parse(input);
   const { HookEvent } = await import('./src/HookEvent.mjs');
   const { Net } = await import('./src/Net.mjs');
   const event = new HookEvent(raw, process.argv.includes('--explain'));

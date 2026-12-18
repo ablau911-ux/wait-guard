@@ -3,7 +3,6 @@ import { ShellReader } from './readers/ShellReader.mjs';
 import { ScriptReader } from './readers/ScriptReader.mjs';
 import { UnknownBin } from './UnknownBin.mjs';
 import { PollWithRunningScript } from './stations/PollWithRunningScript.mjs';
-import { PollAfterEnd } from './stations/PollAfterEnd.mjs';
 import { PollWithNothingRunning } from './stations/PollWithNothingRunning.mjs';
 import { BackgroundJob } from './stations/BackgroundJob.mjs';
 import { MentionOnly } from './stations/MentionOnly.mjs';
@@ -16,7 +15,7 @@ import { PauseOfUnknownLength } from './stations/PauseOfUnknownLength.mjs';
 import { LongPause } from './stations/LongPause.mjs';
 import { ShortPause } from './stations/ShortPause.mjs';
 
-const poll = [new PollWithRunningScript(), new PollAfterEnd(), new PollWithNothingRunning()];
+const poll = [new PollWithRunningScript(), new PollWithNothingRunning()];
 const pauses = [new BusyLoop(), new PauseInLoop(), new PauseOfUnknownLength(), new LongPause(), new ShortPause()];
 const shell = [new BackgroundJob(), new MentionOnly(), new EndlessFollow(), ...pauses];
 const script = [new MentionOnly(), new TimerAsLimit(), new LongInterval(), ...pauses];
@@ -25,8 +24,7 @@ const script = [new MentionOnly(), new TimerAsLimit(), new LongInterval(), ...pa
 export class Belt {
   read(event) {
     if (event.kind === 'poll') {
-      const log = new ScriptLog(event);
-      return [{ ...log.read(), now: event.now, log, text: event.tool }];
+      return [{ ...new ScriptLog(event).read(), now: event.now, text: event.tool }];
     }
     if (event.kind === 'shell') return new ShellReader().read(event.text, { background: event.background });
     return new ScriptReader().read(event.text);
@@ -37,7 +35,15 @@ export class Belt {
     let total = 0;
     for (const item of facts) {
       if (item.type === 'pause' && !item.background && !item.limit && Number.isFinite(item.ms * item.count)) {
-        total += item.ms * item.count;
+        // Only the increase in a group's longest branch contributes to its
+        // parent. Nested parallel groups feed their enclosing member first.
+        let added = item.ms * item.count;
+        for (let branch = item.branch; branch && added > 0; branch = branch.group.parent) {
+          branch.elapsed += added;
+          added = Math.max(0, branch.elapsed - branch.group.longest);
+          branch.group.longest += added;
+        }
+        total += added;
       }
     }
 
