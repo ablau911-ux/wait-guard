@@ -8,35 +8,46 @@ export const config = JSON.parse(readFileSync(new URL('./config.json', import.me
 
 export class HookEvent {
   constructor(event, explain) {
-    const { hook_event_name = 'PreToolUse', tool_name, tool_input } = event;
+    const { hook_event_name = 'PreToolUse', tool_name } = event;
     this.raw = event;
     this.explain = explain;
     this.tool = tool_name;
     this.hook = hook_event_name;
-    this.kind = this.kindOf(hook_event_name);
+    this.kind = tool_name === config.scriptTool && config.endEvents.includes(this.hook) ? 'script-end' : 'other';
     this.text = '';
     this.background = false;
-    if (hook_event_name === 'PreToolUse') {
-      if (typeof tool_name === 'string' && Object.hasOwn(config.doors, tool_name)) {
-        this.door(config.doors[tool_name], tool_input ?? {});
-      } else if (this.kind === 'shell' || this.kind === 'script') {
-        const source = this.kind === 'script' ? tool_input?.code : tool_input?.command;
-        if (typeof source === 'string') this.text = source;
-        this.background = this.kind === 'shell' && tool_input?.run_in_background === true;
-      }
-      if (this.text.length > config.maxSourceChars) this.text = '';
-    }
+    if (this.hook === 'PreToolUse') this.readInput();
     const clock = process.env.WAIT_GUARD_NOW;
     this.now = clock?.trim() && Number.isFinite(Number(clock)) ? Number(clock) : Date.now();
     this.dir = process.env.WAIT_GUARD_STATE_DIR || join(tmpdir(), 'wait-guard');
   }
 
+  readInput() {
+    const { tool_name: tool, tool_input: input } = this.raw;
+    if (typeof tool === 'string' && Object.hasOwn(config.doors, tool)) {
+      this.door(config.doors[tool], input ?? {});
+    } else if (tool === config.pollTool) {
+      this.kind = 'poll';
+    } else if (tool === config.scriptTool) {
+      this.kind = 'script';
+      if (typeof input?.code === 'string') this.text = input.code;
+    } else if (config.shellTools.includes(tool)) {
+      this.kind = 'shell';
+      if (typeof input?.command === 'string') this.text = input.command;
+      this.background = input?.run_in_background === true;
+    }
+    if (this.text.length > config.maxSourceChars) this.text = '';
+  }
+
   door(rule, input) {
     if (Object.entries(rule.ignore ?? {}).some(([key, values]) => values.includes(input[key]))) return;
     this.background = Object.entries(rule.background ?? {}).some(([key, value]) => input[key] === value);
-    const language = input[rule.language];
-    if (rule.language && (typeof language !== 'string' || !Object.hasOwn(rule.readers, language))) return;
-    const reader = rule.language ? rule.readers[language] : rule;
+    let reader = rule;
+    if (rule.language) {
+      const language = input[rule.language];
+      const known = typeof language === 'string' && Object.hasOwn(rule.readers, language);
+      reader = rule.readers[known ? language : rule.defaultReader];
+    }
     this.kind = reader.kind;
     this.powershell = reader.powershell;
     this.interpreter = reader.interpreter;
@@ -59,16 +70,6 @@ export class HookEvent {
         this.text = this.argv.join(' ');
       }
     }
-  }
-
-  kindOf(hook) {
-    if (hook === 'PreToolUse') {
-      if (this.tool === config.pollTool) return 'poll';
-      if (this.tool === config.scriptTool) return 'script';
-      if (config.shellTools.includes(this.tool)) return 'shell';
-    }
-    if (this.tool === config.scriptTool && config.endEvents.includes(hook)) return 'script-end';
-    return 'other';
   }
 
   logPath() {

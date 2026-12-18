@@ -26,15 +26,14 @@
       "mcp__context-mode__ctx_execute", "mcp__context-mode__ctx_batch",
       "mcp__synapse__shell", "mcp__ide__executeCode", "mcp__synapse__browser_wait"
     ],
-    "start": "START",
     "limitMs": 30000,
-    "slowBytes": 1048576,
-    "readBytes": 65536
+    "slowBytes": 1048576
   },
   "doors": {
     "mcp__context-mode__ctx_execute": {
       "field": "code",
       "language": "language",
+      "defaultReader": "shell",
       "readers": {
         "shell": { "kind": "shell" },
         "powershell": { "kind": "shell", "powershell": true },

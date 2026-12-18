@@ -672,12 +672,14 @@ export class ShellReader {
     const stack = [];
     const ranges = [];
     let lineEnd = -1;
-    let pending;
+    let pending, argument;
     const emit = (name, value) => {
-      const ms = NumberReader.parse(value) * shell.units[shell.inlineCalls[name]];
+      const ms = value === undefined ? NaN : NumberReader.parse(value) * shell.units[shell.inlineCalls[name]];
       const count = ranges.at(-1)?.count ?? fact.count;
-      this.items.push({ ...fact, count, loop: fact.loop || ranges.length > 0,
-        text: fact.text.slice(0, config.previewChars), type: 'pause', ms });
+      const item = { ...fact, count, loop: fact.loop || ranges.length > 0,
+        text: fact.text.slice(0, config.previewChars), type: 'pause', ms };
+      this.items.push(item);
+      return item;
     };
     for (const match of code.matchAll(tokens)) {
       const token = match[0];
@@ -697,8 +699,19 @@ export class ShellReader {
       }
       const frame = stack.at(-1);
       if (frame?.argument) {
-        emit(frame.name, token);
+        if (interpreter === shell.python) {
+          // A nested pause makes the outer length unknown. Only the innermost
+          // argument needs tokens, so no two calls rescan the same expression.
+          argument = { frame, item: emit(frame.name), words: [] };
+        } else emit(frame.name, token);
         frame.argument = false;
+      }
+      if (argument) {
+        if (frame === argument.frame && (token === ')' || token === ',')) {
+          const { words, item } = argument;
+          item.ms = NumberReader.read(words) * shell.units[shell.inlineCalls[frame.name]];
+          argument = undefined;
+        } else argument.words.push(token);
       }
       if (token === '(') {
         stack.push(pending ? { name: pending, argument: pending !== shell.inlineTimer } : null);

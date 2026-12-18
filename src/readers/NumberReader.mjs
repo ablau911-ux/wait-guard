@@ -2,14 +2,15 @@ import { config } from '../HookEvent.mjs';
 
 // Only numeric syntax is accepted. Unknown names and incomplete expressions yield NaN.
 export class NumberReader {
-  static parse(expression, constants = new Map()) {
-    const tokens = expression.match(/0[xob][\da-f_]+n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?[\d_]+)?n?|[\w$]+|<<|>>|\S/gi);
+  static parse(expression, constants) {
+    const tokens = expression.match(/0[xob][\da-f_]+n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?[\d_]+)?n?|[\w$]+|\S/gi);
     if (!tokens) return NaN;
-    return NumberReader.read(tokens, constants, 0, tokens.length);
+    return NumberReader.read(tokens, constants);
   }
 
-  // Script tokens already have boundaries. Parse the range in place.
-  static read(tokens, constants, start, end) {
+  // Parse existing tokens in place. An unsupported operator such as a
+  // shift leaves tokens unread, making the entire duration unknown.
+  static read(tokens, constants, start = 0, end = tokens.length) {
     const reader = new NumberReader(tokens, constants, start, end);
     const result = reader.sum();
     return reader.index === end ? result : NaN;
@@ -29,13 +30,11 @@ export class NumberReader {
   }
 
   sum(depth = 0) {
-    if (depth > config.maxDepth) throw new RangeError('expression nesting');
+    if (depth > config.maxDepth) return NaN;
     let n = this.product(depth);
     while (this.index < this.end) {
       if (this.take('+')) n += this.product(depth);
       else if (this.take('-')) n -= this.product(depth);
-      else if (this.take('<<')) n <<= this.product(depth);
-      else if (this.take('>>')) n >>= this.product(depth);
       else break;
     }
     return n;
@@ -61,7 +60,7 @@ export class NumberReader {
     if (this.index >= this.end) return NaN;
     const token = this.tokens[this.index++];
     if (!token) return NaN;
-    if (this.constants.has(token)) return sign * this.constants.get(token);
+    if (this.constants?.has(token)) return sign * this.constants.get(token);
     if (!/^(?:\d|\.\d)/.test(token)) return NaN;
     return sign * Number(token.replaceAll('_', '').replace(/n$/, ''));
   }
