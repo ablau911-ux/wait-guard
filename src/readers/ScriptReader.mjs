@@ -257,7 +257,8 @@ export class ScriptReader {
       let result = '', start = this.offsets[a] + 1;
       for (let i = a + 1; i < b - 1 && pairs[i] > i; i = pairs[i] + 1) {
         result += this.source.slice(start, this.offsets[i]);
-        result += this.number([i + 1, pairs[i]], values);
+        const value = this.number([i + 1, pairs[i]], values);
+        result += Number.isFinite(value) ? value : this.placeholder(i + 1, pairs[i]);
         start = this.offsets[pairs[i]] + 1;
       }
       return result + this.source.slice(start, this.offsets[b - 1]);
@@ -284,12 +285,17 @@ export class ScriptReader {
         } else {
           part = this.number([i, end], values);
         }
-        result += part;
+        result += Number.isNaN(part) ? this.placeholder(i, end) : part;
         i = end + 1;
       }
       return result;
     }
     return this.number(range, values);
+  }
+
+  placeholder(start, end) {
+    const name = end === start + 1 && identifier.test(this.words[start]) ? this.words[start] : '...';
+    return '$' + '{' + name + '}';
   }
 
   collect() {
@@ -309,6 +315,7 @@ export class ScriptReader {
           owner.recursive = true;
         }
       }
+      if (w[i] === 'if' && w[i + 1] === '(' && pairs[i + 1]) this.alternatives(i);
       if (w[i] === 'Promise') {
         if (w[i - 1] === 'new' && w[i + 1] === '(') this.resolverTimers(i);
         if (w[i + 1] === '.' && js.parallel.includes(w[i + 2]) &&
@@ -358,6 +365,26 @@ export class ScriptReader {
         this.timers[i + 1] = this.timers[i] + Number(!!timer);
         this.clocks[i + 1] = this.clocks[i] + Number(js.clock.includes(w[i]));
       }
+    }
+  }
+
+  // The two bodies share the same maximum as members of a parallel join.
+  // Use token boundaries so a condition still counts before either body.
+  alternatives(i) {
+    const { words: w, pairs, ends } = this;
+    const after = start => w[start] === '{' ? pairs[start] + 1 : ends[start];
+    const then = pairs[i + 1] + 1;
+    const end = after(then);
+    const otherwise = w[end] === ';' ? end + 1 : end;
+    if (w[otherwise] !== 'else') return;
+    const join = this.alternativeJoins?.get(i) ?? i;
+    if (end > then) this.members.set(then, { join, end });
+    const other = otherwise + 1;
+    if (w[other] === 'if') {
+      this.alternativeJoins ??= new Map();
+      this.alternativeJoins.set(other, join);
+    } else if (after(other) > other) {
+      this.members.set(other, { join, end: after(other) });
     }
   }
 
@@ -445,6 +472,7 @@ export class ScriptReader {
 
     let times = NaN;
     let spin = true;
+    let commands;
     if (w[i] === 'for') {
       const close = pairs[open];
       let list, lastSemi;
@@ -470,8 +498,12 @@ export class ScriptReader {
           const distance = (up ? bound - first : first - bound) + Number(comparison.endsWith('='));
           times = Math.max(0, Math.ceil(distance / step));
         }
-      } else if (w[list] === 'of' && w[list + 1] === '[') {
-        times = this.parts(list + 1).length;
+      } else if (w[list] === 'of') {
+        const [array, end] = this.initializer(list + 1, close);
+        if (w[array] === '[' && pairs[array] === end - 1) {
+          times = this.parts(array).length;
+          commands = { name: index, array, count: context.count };
+        }
       }
     }
     const empty = braced ? end === body + 2 || (end === body + 3 && w[body + 1] === ';') : body === end;
@@ -485,7 +517,7 @@ export class ScriptReader {
         this.clocks[pairs[condition]] > this.clocks[condition];
     }
     if (spin && (empty || clock)) this.items.push({ type: 'busy', text: this.text(i, end) });
-    return { end, loop: true, count: times * context.count };
+    return { end, loop: true, count: times * context.count, commands };
   }
 
   isAwaited(i, context) {
@@ -647,26 +679,22 @@ export class ScriptReader {
   snippet(i, context) {
     const { words: w, pairs } = this;
     const tool = w[i] === js.tools;
-    if (tool && (w[i + 1] !== '.' || !js.shellCalls.includes(w[i + 2]))) return;
+    if (tool && (w[i + 1] !== '.' || !config.shellTools.includes(w[i + 2]))) return;
     const open = tool ? i + 3 : i + 1;
     const end = pairs[open];
     if (!end || (!tool && w[open] !== '(' && w[open] !== tick)) return;
     if (!this.isAwaited(i, context)) return;
-    let command, background = false;
+    let arg, background = false;
     if (tool) {
       for (const [a, b] of this.parts(open + 1)) {
         const key = w[a].replace(/['"]/g, '');
         if (key === js.background && w[a + 2] === 'true') background = true;
-        if (key === js.command) command = this.value([w[a + 1] === ':' ? a + 2 : a, b], context.values);
+        if (key === js.command) arg = [w[a + 1] === ':' ? a + 2 : a, b];
       }
     } else {
-      const arg = w[open] === tick ? [open, end + 1] : this.parts(open)[0];
-      command = this.value(arg, context.values);
+      arg = w[open] === tick ? [open, end + 1] : this.parts(open)[0];
     }
-    if (typeof command !== 'string') return;
-    if (!this.spend(command.length)) return this.unread(i, end + 1);
-    this.shellRead = true;
-    if (!net.catch(command, true).length) return;
+    if (!arg) return;
     let deadline = Infinity;
     for (let j = end + 1; w[j] === '.' && pairs[j + 2] > j; j = pairs[j + 2] + 1) {
       if (w[j + 1] === js.timeout) {
@@ -674,14 +702,32 @@ export class ScriptReader {
         if (ms >= 0) deadline = Math.min(deadline, ms);
       }
     }
-    const reader = new ShellReader();
+    // Each text runs once per enclosing iteration. Other statements in the
+    // body still use the full loop count.
+    const list = context.commands;
+    const fromList = list && arg[1] === arg[0] + 1 && w[arg[0]] === list.name;
+    const inputs = fromList ? this.parts(list.array) : [arg];
     const place = {
-      count: context.count, loop: context.loop, branch: context.branch,
-      background, powershell: tool && w[i + 2] === config.powerShellTool,
+      count: fromList ? list.count : context.count, loop: context.loop, branch: context.branch, background,
     };
-    const items = reader.read(command, place);
-    if (deadline < config.waitMs) reader.cap(0, deadline, place);
-    for (const item of items) this.items.push(item);
+    for (const input of inputs) {
+      const command = this.value(input, context.values);
+      if (typeof command !== 'string') continue;
+      if (!this.spend(command.length)) return this.unread(i, end + 1);
+      this.shellRead = true;
+      if (!net.catch(command, true).length) continue;
+      const reader = new ShellReader();
+      const items = reader.read(command, place, tool ? w[i + 2] : undefined);
+      if (deadline < config.waitMs) reader.cap(0, deadline, place);
+      const [start, last] = input;
+      const template = w[start] === tick && last > start + 2;
+      const from = this.offsets[start] + 1;
+      const written = template && this.source.slice(from, Math.min(from + config.previewChars, this.offsets[last - 1]));
+      for (const item of items) {
+        if (template) item.text = written;
+        this.items.push(item);
+      }
+    }
   }
 
   walk(start, end, context) {

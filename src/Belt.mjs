@@ -29,8 +29,8 @@ export class Belt {
       return [{ ...new ScriptHistory(event).read(), now: event.now, text: event.tool }];
     }
     if (event.kind === 'shell') return new ShellReader().read(event.text, {
-      background: event.background, powershell: event.tool === config.powerShellTool,
-    });
+      background: event.background,
+    }, event.tool);
     return new ScriptReader().read(event.text);
   }
 

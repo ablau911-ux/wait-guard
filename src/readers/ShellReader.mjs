@@ -7,10 +7,11 @@ const { shell, waitMs } = config;
 const net = new Net();
 const watchPattern = new RegExp(shell.watchPattern);
 
-// Piped text and executable arguments can contain a whole command line.
+// Piped text can contain a shell command or an interpreter call.
 function hasPause(text) {
   for (const [word] of text.matchAll(/[^\s;&|()'"\x60]+/g)) {
-    if (shell.pauses.includes(executable(word))) return true;
+    const name = executable(word);
+    if (shell.pauses.includes(name) || Object.hasOwn(shell.inlineCalls, name)) return true;
   }
   return false;
 }
@@ -18,6 +19,7 @@ const threadSleep = new RegExp(shell.threadSleep, 'i');
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const longestHead = Math.max(...shell.loop.map(name => name.length), ...shell.pauses.map(name => name.length));
 const sequence = new RegExp(shell.sequence);
+const rangeHeader = new RegExp(shell.rangeHeader);
 const flags = Object.fromEntries(Object.entries(shell.commandFlags).map(([kind, pattern]) =>
   [kind, new RegExp(pattern, 'i')]));
 
@@ -31,12 +33,21 @@ function rangeLength(first, last, step) {
   return Math.max(0, Math.floor((last - first) / stride) + 1);
 }
 
-function loopCount(header) {
+function loopCount(header, numbers) {
   const range = /(?<!\d)(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?/.exec(header);
   if (range) return rangeLength(+range[1], +range[2], range[3]);
   const seq = sequence.exec(header);
-  if (seq) return seq[3] ? rangeLength(+seq[1], +seq[3], seq[2]) :
-    seq[2] ? rangeLength(+seq[1], +seq[2]) : +seq[1];
+  if (seq) {
+    const args = seq[1].trim().split(/\s+/).map(arg => {
+      const value = arg.replace(/^["']|["']$/g, '');
+      const variable = /^\$\{?(\w+)\}?$/.exec(value);
+      return variable ? numbers.get(variable[1]) : Number(value);
+    });
+    if (!args.every(Number.isFinite)) return NaN;
+    if (args.length === 1) return args[0];
+    if (args.length === 2) return rangeLength(args[0], args[1]);
+    return args.length === 3 ? rangeLength(args[0], args[2], args[1]) : NaN;
+  }
   const cmd = /\((\d+),(\d+),(\d+)\)/.exec(header);
   if (cmd) return rangeLength(+cmd[1], +cmd[3], cmd[2]);
   const counter = /=\s*(\d+)\s*;\s*\$?\w+\s*(<|<=|-lt|-le)\s*(\d+)\s*;\s*\$?\w+\s*\+\+/.exec(header);
@@ -147,7 +158,7 @@ function* commands(source, powershell, onComment) {
         end++;
       }
       if (end > i + 1) subs.push(source.slice(i + 1, end));
-      word += '$()';
+      word += '$(' + source.slice(i + 1, end) + ')';
       i = Math.min(source.length, end + 1);
       continue;
     }
@@ -203,6 +214,11 @@ function* commands(source, powershell, onComment) {
         continue;
       }
     }
+    if (ch === '{' && next === '}' && !powershell) {
+      word += '{}';
+      i += 2;
+      continue;
+    }
     if ((ch === '$' && next === '{') || ch === '{') {
       variable.lastIndex = i;
       const match = variable.exec(source);
@@ -214,6 +230,7 @@ function* commands(source, powershell, onComment) {
     }
     if (ch === '(' && ((words[0]?.length <= longestHead &&
         (shell.loop.includes(words[0].toLowerCase()) || shell.pauses.includes(words[0].toLowerCase()))) ||
+        (powershell && (words[0] === 'if' || word === 'if')) ||
         shell.loop.includes(word.toLowerCase()) || threadSleep.test(word))) {
       finish();
       const end = afterGroup(source, i, powershell);
@@ -265,21 +282,28 @@ export class ShellReader {
     this.numbers = new Map();
     this.items = [];
     this.backgrounds = new Map();
+    this.joined = new Map();
     this.remaining = config.maxExpansionChars;
   }
 
-  read(source, context = {}) {
+  read(source, context = {}, tool) {
+    context = { ...context, powershell: tool === config.powerShellTool,
+      ampersand: !tool || config.backgroundTools.includes(tool) };
     try {
       this.scan(source, { count: 1, loop: false, ...context }, 0);
     } catch {
       this.unread(source, context);
     }
-    // Merge overlapping background ranges once, even for nested groups.
-    if (this.backgrounds.size) {
-      let until = 0;
+    // Merge ranges once, even for nested groups. Jobs joined by the same
+    // wait are concurrent, so give each one a branch in the same group.
+    if (this.backgrounds.size || this.joined.size) {
+      let until = 0, job;
       for (let i = 0; i < this.items.length; i++) {
+        const item = this.items[i];
         until = Math.max(until, this.backgrounds.get(i) ?? 0);
-        if (i < until) this.items[i].background = true;
+        job = this.joined.get(i) ?? job;
+        if (i < until) item.background = true;
+        else if (job && i < job.end && item.branch === job.group.parent) item.branch = job;
       }
     }
     if (!this.items.length && this.data) {
@@ -298,6 +322,8 @@ export class ShellReader {
     if (depth > config.maxDepth || source.length > this.remaining) return this.unread(source, context);
     if (depth) this.remaining -= source.length;
     const stack = [];
+    const jobs = [];
+    const conditions = [];
     let current = context;
     let previous = '';
     let trailingWhile = false;
@@ -320,6 +346,23 @@ export class ShellReader {
         words = words.slice(1);
         head = words[0]?.toLowerCase();
       }
+      // Both alternatives feed one maximum in LongPause. A POSIX branch
+      // ends at fi, a PowerShell branch at its matching brace.
+      if (conditions.at(-1)?.closed && head !== 'else') conditions.pop();
+      if (head === 'if') {
+        const group = { parent: current.branch };
+        conditions.push({ group, parent: current, level: stack.length });
+      }
+      const condition = conditions.at(-1);
+      if (condition && condition.level === stack.length) {
+        if (head === 'fi') {
+          current = conditions.pop().parent;
+          words = [];
+        } else if (head === 'then' || head === 'else' || (head === 'if' && end === '{')) {
+          condition.closed = false;
+          current = { ...condition.parent, branch: { group: condition.group } };
+        }
+      }
       const job = head === shell.job;
       const pipeline = shell.pipelineLoop.includes(head) && end === '{';
       const loop = pipeline || shell.loop.includes(head) || (head === 'do' && end === '{');
@@ -329,14 +372,17 @@ export class ShellReader {
         const header = pipeline ? previous : words.join(' ');
         const next = loop || job ? { ...current } : current;
         if (loop) {
-          next.count = head === 'for' || pipeline || head === 'foreach' ? current.count * loopCount(header) : NaN;
+          next.count = head === 'for' || pipeline || head === 'foreach' ? current.count * loopCount(header, this.numbers) : NaN;
           next.loop = true;
         }
         if (job) next.background = true;
-        const spin = loop && !pipeline && head !== 'foreach' &&
+        const readsInput = head === 'while' && words.find((word, i) => i && !/^\w+=/.test(word)) === 'read';
+        const spin = loop && !readsInput && !pipeline && head !== 'foreach' &&
           (head !== 'for' || /^for\s*\(+\s*;\s*;\s*\)+$/i.test(header));
         const closer = group ? (end === '(' ? ')' : '}') : 'done';
-        stack.push({ parent: current, start, spin, closer, header, doWhile: head === 'do', empty: true });
+        const alternative = end === '{' && (head === 'if' || head === 'else') ? condition : undefined;
+        stack.push({ parent: alternative ? condition.parent : current, start, spin, closer, header,
+          doWhile: head === 'do', empty: true, alternative });
         current = next;
         if (loop) {
           if (cmdDo >= 0) words = words.slice(cmdDo + 1);
@@ -351,24 +397,30 @@ export class ShellReader {
 
       const frame = stack.at(-1);
       if (frame && !loop && words.length && !shell.tests.includes(words[0].toLowerCase())) frame.empty = false;
-      const active = end === '&' ? { ...current, background: true } : current;
-      for (const sub of subs) this.scan(sub, active, depth + 1);
+      const background = end === '&' && context.ampersand;
+      for (const sub of subs) this.scan(sub, current, depth + 1);
       for (const doc of docs) {
         if (doc.open && doc.body) {
-          for (const sub of substitutions(doc.body)) this.scan(sub, active, depth + 1);
+          for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1);
         }
       }
       if (words.length) {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
-          this.command(words, quotes, docs, active, depth, pipe);
+          const joins = this.command(words, quotes, docs, current, depth, pipe);
+          if (joins && !background) {
+            if (jobs.length > 1) {
+              const group = { parent: current.branch };
+              for (const [from, end] of jobs) this.joined.set(from, { group, end });
+            }
+            jobs.length = 0;
+          }
         } catch {
-          this.unread(words.join(' '), active);
+          this.unread(words.join(' '), current);
         }
       }
       // A trailing ampersand backgrounds the entire pipeline or AND/OR list.
       const from = chainStart ?? closed ?? start;
-      if (end === '&') this.backgrounds.set(from, this.items.length);
       chainStart = end === '|' || end === '&&' || end === '||' ? from : undefined;
       closed = undefined;
       if (frame && (end === frame.closer || (frame.closer === 'done' && head === 'done') || cmdDo >= 0)) {
@@ -376,14 +428,17 @@ export class ShellReader {
           this.items.push({ type: 'busy', text: frame.header, shell: true, ...current });
         }
         closed = frame.start;
-        if (end === '&') this.backgrounds.set(frame.start, this.items.length);
         trailingWhile = frame.doWhile;
         current = stack.pop().parent;
+        if (frame.alternative) frame.alternative.closed = true;
         if (stack.length) stack.at(-1).empty = false;
       }
+      if (background && (closed ?? from) < this.items.length) jobs.push([closed ?? from, this.items.length]);
       pipe = end === '|' ? pipe ?? { start } : undefined;
       previous = end === '|' ? words.join(' ') : '';
     }
+    // Only jobs still outstanding at the end of this shell are background.
+    for (const [from, to] of jobs) this.backgrounds.set(from, Math.max(to, this.backgrounds.get(from) ?? 0));
   }
 
   assign(name, value, quoted) {
@@ -415,15 +470,23 @@ export class ShellReader {
     let deadline = Infinity;
     let name;
     while (i < words.length) {
-      const raw = words[i++];
+      let raw = words[i++];
       const assignment = /^\$?(\w+)=(.*)$/s.exec(raw);
       if (assignment) {
-        this.assign(assignment[1], assignment[2], quotes[i - 1]);
+        const value = assignment[2];
+        if (context.powershell && raw.startsWith('$') && value && !quotes[i - 1] && !Number.isFinite(Number(value))) {
+          raw = value;
+        } else {
+          this.assign(assignment[1], value, quotes[i - 1]);
+          continue;
+        }
+      } else if (raw.startsWith('$') && words[i] === '=') {
+        i++;
+        if (!context.powershell || quotes[i] || Number.isFinite(Number(words[i]))) {
+          this.assign(raw.slice(1), words[i] ?? '', quotes[i]);
+          return;
+        }
         continue;
-      }
-      if (raw.startsWith('$') && words[i] === '=') {
-        this.assign(raw.slice(1), words[i + 1] ?? '', quotes[i + 1]);
-        return;
       }
       name = executable(raw);
       if (!Object.hasOwn(shell.wrappers, name)) break;
@@ -433,19 +496,21 @@ export class ShellReader {
       while (words[i]?.startsWith('-')) {
         const flag = words[i++];
         if (flag === '--') break;
+        if (wrapper.queries?.includes(flag)) return;
         if (wrapper.values?.includes(flag)) i++;
         else if (wrapper.switches?.includes(flag) && wrapper.exec) break;
       }
       if (wrapper.remote) {
-        return this.scan(words.slice(i + 1).join(' '), { ...context, powershell: false }, depth + 1);
+        return this.scan(words.slice(i + 1).join(' '), { ...context, powershell: false, ampersand: true }, depth + 1);
       }
       if (name === shell.deadline) {
         const value = this.duration(words[i]);
-        if (!(value >= 0) || !words[i + 1] || words[i + 1].toLowerCase() === shell.noBreak) {
+        if (!words[i + 1] || words[i + 1].toLowerCase() === shell.noBreak ||
+            shell.secondFlags.includes(words[i]?.toLowerCase())) {
           i = start;
           break;
         }
-        deadline = Math.min(deadline, value);
+        if (value >= 0) deadline = Math.min(deadline, value);
         i++;
       }
       name = undefined;
@@ -454,10 +519,25 @@ export class ShellReader {
     const posix = shell.posix.includes(name);
     const powershell = shell.powershell.includes(name);
     const interpreter = /^([a-z]+)\d+(?:\.\d+)*$/.exec(name)?.[1] ?? name;
+    if (name === shell.wait) return true;
+    const inline = Object.hasOwn(shell.interpreters, interpreter);
     const args = words.slice(i);
     const text = words.length === 1 ? words[0] : words.join(' ');
     const fact = { ...context, text, shell: true };
     const before = this.items.length;
+    if (pipe && (posix || powershell || name === shell.cmd || inline)) {
+      // Filters can pass input to another interpreter. Consume each prefix once.
+      for (let j = pipe.start; j < before; j++) {
+        const item = this.items[j];
+        if (item.type === 'mention' && hasPause(item.text)) item.type = 'unknown';
+      }
+      pipe.start = before;
+    }
+    if (Object.hasOwn(shell.runners, name) &&
+        this.runner(shell.runners[name], args, quotes.slice(i), context, depth)) {
+      if (deadline < waitMs) this.cap(before, deadline, context);
+      return;
+    }
     if (shell.evaluate.includes(name)) {
       this.scan(args.join(' '), context, depth + 1);
     } else if (posix || powershell || name === shell.cmd) {
@@ -469,21 +549,15 @@ export class ShellReader {
         const start = args.findIndex(arg => !arg.startsWith('-'));
         if (start >= 0) script = args.slice(start).join(' ');
       }
-      if (pipe) {
-        // Text can pass through other filters before reaching a shell.
-        // Consume the prefix once even if there are several shell stages.
-        for (let j = pipe.start; j < before; j++) {
-          const item = this.items[j];
-          if (item.type === 'mention' && hasPause(item.text)) item.type = 'unknown';
-        }
-        pipe.start = before;
-      }
       if (!script && hasPause(args.join(' '))) this.unread(text, context);
-      this.scan(script, { ...context, powershell }, depth + 1);
-    } else if (Object.hasOwn(shell.interpreters, interpreter) && args.includes(shell.interpreters[interpreter])) {
-      const flag = args.indexOf(shell.interpreters[interpreter]);
-      this.inline(args[flag + 1], fact);
-      if (quotes[i + flag + 1]) this.data ||= net.catch(args[flag + 1]).length > 0;
+      this.scan(script, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
+    } else if (inline) {
+      const flag = args.findIndex(arg => arg === shell.interpreters[interpreter] || arg === '<<<');
+      const code = flag >= 0 ? args[flag + 1] : docs.at(-1)?.body;
+      if (code) {
+        this.inline(code, { ...fact, text: flag >= 0 ? text : code }, interpreter);
+        this.data ||= net.catch(code).length > 0;
+      }
     } else if (threadSleep.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
@@ -496,30 +570,74 @@ export class ShellReader {
       this.items.push({ ...fact, type: 'pause', ms });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
-      if (EndlessFollow.matches(name, lower)) {
+      const timeout = Object.hasOwn(shell.timedWait, name) ? lower.indexOf(shell.timedWait[name]) : -1;
+      if (timeout >= 0) {
+        this.items.push({ ...fact, type: 'pause', ms: this.duration(args[timeout + 1]) });
+      } else if (EndlessFollow.matches(name, args, lower, context.powershell)) {
         this.items.push({ ...fact, type: 'follow', name });
       } else if (shell.probe.includes(name)) {
         const index = lower.findIndex(arg => shell.countFlags.includes(arg));
-        const ms = index >= 0 ? this.duration(lower[index + 1]) : 0;
+        const ms = index >= 0 ? this.duration(args[index + 1]) : 0;
         this.items.push({ ...fact, type: 'pause', ms });
-      } else if (!shell.followTools.includes(name) && !shell.readContent.includes(name)) {
-        const exec = Object.hasOwn(shell.execArgs, name) ? lower.findIndex(arg => shell.execArgs[name].includes(arg)) : -1;
+      } else {
         const bare = lower.filter((_, index) => !quotes[i + index]);
-        if (shell.data.includes(name) || (exec < 0 && quotes.length &&
+        if (shell.data.includes(name) || (quotes.length &&
             !net.catch(name).length && !net.catch(bare.join(' ')).length)) {
           this.items.push({ ...fact, type: 'mention' });
         } else if (bare.some(arg => shell.pauses.includes(arg) || watchPattern.test(arg)) ||
-            (exec >= 0 && hasPause(args.slice(exec + 1).join(' ')))) {
+            (shell.watchTools.includes(name) && lower.includes(shell.watchScript))) {
           this.items.push({ ...fact, type: 'unknown' });
         }
       }
     }
-    if (!posix && !powershell && name !== shell.cmd) {
+    if (!posix && !powershell && name !== shell.cmd && !inline) {
       for (const doc of docs) {
         if (doc.body && net.catch(doc.body).length) this.items.push({ ...fact, type: 'mention', text: doc.body });
       }
     }
     if (deadline < waitMs) this.cap(before, deadline, context);
+  }
+
+  // Preserve argument boundaries for argv runners (especially sh -c).
+  // A runner's command-string option, in contrast, starts a fresh shell.
+  runner(rule, args, quotes, context, depth) {
+    const nested = { ...context, powershell: false, ampersand: true };
+    const run = (start, end) => {
+      if (start >= end) return;
+      const words = args.slice(start, end);
+      if (depth >= config.maxDepth) return this.unread(words.join(' '), context);
+      if (words.length === 1 && quotes[start]) return this.scan(words[0], nested, depth + 1);
+      this.command(words, quotes.slice(start, end), [], nested, depth + 1);
+    };
+    if (rule.actions) {
+      const skipFlags = start => {
+        while (args[start]?.startsWith('-')) {
+          const flag = args[start++];
+          if (flag === '--') break;
+          if (rule.values.includes(flag)) start++;
+        }
+        return start;
+      };
+      const action = skipFlags(0);
+      if (!rule.actions.includes(args[action])) return false;
+      const target = skipFlags(action + 1);
+      run(skipFlags(target + 1), args.length);
+      return true;
+    }
+    if (rule.action && args[0] !== rule.action) return false;
+    let found = false;
+    for (let i = 0; i < args.length; i++) {
+      if (!rule.flags.includes(args[i])) continue;
+      found = true;
+      const start = ++i;
+      if (rule.terminators) {
+        while (i < args.length && !rule.terminators.includes(args[i])) i++;
+        run(start, i);
+      } else {
+        this.scan(args[start], nested, depth + 1);
+      }
+    }
+    return found;
   }
 
   // A deadline covers the entire guarded command, including nested shells.
@@ -539,17 +657,35 @@ export class ShellReader {
 
   // A comma belongs to the innermost call. Never search the remainder
   // of the program for a missing argument or closing parenthesis.
-  inline(code, fact) {
+  inline(code, fact, interpreter) {
     if (!code) return;
     const tokens = /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|#[^\n]*|0[xob][\da-f_]+n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.[\d_]+)(?:e[+-]?[\d_]+)?n?|[a-z_$][\w$.]*|\S/gi;
     const stack = [];
+    const ranges = [];
+    let lineEnd = -1;
     let pending;
     const emit = (name, value) => {
       const ms = NumberReader.parse(value) * shell.units[shell.inlineCalls[name]];
-      this.items.push({ ...fact, text: fact.text.slice(0, config.previewChars), type: 'pause', ms });
+      const count = ranges.at(-1)?.count ?? fact.count;
+      this.items.push({ ...fact, count, loop: fact.loop || ranges.length > 0,
+        text: fact.text.slice(0, config.previewChars), type: 'pause', ms });
     };
-    for (const [token] of code.matchAll(tokens)) {
+    for (const match of code.matchAll(tokens)) {
+      const token = match[0];
       if (token.startsWith('#')) continue;
+      if (interpreter === shell.python && match.index > lineEnd) {
+        const indent = match.index - code.lastIndexOf('\n', match.index) - 1;
+        lineEnd = code.indexOf('\n', match.index);
+        if (lineEnd < 0) lineEnd = code.length;
+        while (ranges.length && ranges.at(-1).indent >= indent) ranges.pop();
+        const header = rangeHeader.exec(code.slice(match.index, lineEnd));
+        if (header) {
+          const args = header[1].split(',').map(arg => NumberReader.parse(arg.trim()));
+          const [start, stop, step = 1] = args.length === 1 ? [0, args[0]] : args;
+          const times = step ? Math.max(0, Math.ceil((stop - start) / step)) : NaN;
+          ranges.push({ indent, count: times * (ranges.at(-1)?.count ?? fact.count) });
+        }
+      }
       const frame = stack.at(-1);
       if (frame?.argument) {
         emit(frame.name, token);
