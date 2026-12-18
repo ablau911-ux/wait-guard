@@ -278,46 +278,60 @@ check('door browser wait: a limit of 5 s', door(BW, { operation: 'for_condition'
 check('door browser wait: a limit of 60 s', door(BW, { operation: 'for_condition', wait: { condition: 'text', text: { text: 'Saved', timeout_ms: 60000 } } }), 'block', 'LongPause');
 check('door browser wait: no limit written', door(BW, { operation: 'for_condition', wait: { condition: 'load_state', load_state: { state: 'load' } } }), 'note', 'UnknownBin');
 
-// ---- round 7: the clock (PLAN-round7.md section 4). The real hook, a Pre and then a Post of the same tool_use_id, with the time set.
-const postOf = (ev, name = 'PostToolUse') => ({ ...ev, hook_event_name: name, tool_response: { stdout: 'ok' } });
+// ---- round 7: the clock (PLAN-round7.md section 4). A real Post event carries duration_ms and tool_input (measured), so the clock keeps no record of its own.
+import { readdirSync as listDir } from 'node:fs';
+const post = (tool_name, tool_input, duration_ms, name = 'PostToolUse') => ({ hook_event_name: name, tool_name, session_id: 's' + (++seq), tool_use_id: 'tu' + seq, tool_input, tool_response: { stdout: 'ok' }, ...(duration_ms === undefined ? {} : { duration_ms }) });
 const slowList = dir => { const f = join(dir, 'slow.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []; };
 const clean = r => r.status === 0 && !r.stderr && (!String(r.stdout || '').trim() || (() => { try { JSON.parse(r.stdout); return true; } catch { return false; } })());
-// runs one call through Pre and Post, ms apart; gives the Post answer and the new lines of the slow list
-function clocked(ev, ms, dir, postName) {
-  const before = slowList(dir).length; const pre = plain(ev, T0, dir); const po = plain(postOf(ev, postName), T0 + ms, dir);
-  return { pre, po, lines: slowList(dir).slice(before), said: String(po.stdout || '') };
-}
+// sends one end event; gives the answer, the lines of the slow list and the files of the state folder
+function timed(ev, dir = newDir()) { const po = plain(ev, T0, dir); return { po, dir, lines: slowList(dir), said: String(po.stdout || ''), files: listDir(dir) }; }
 const expect = (name, ok, text) => ok ? passed++ : fail(name, text);
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'npm test' }, 'c1'), 95000, d);
-  expect('clock: a build of 95 s gets one line in the slow list', clean(r.pre) && clean(r.po) && r.lines.length === 1 && r.lines[0].tool === 'Bash' && r.lines[0].ms === 95000 && r.lines[0].noted === false && String(r.lines[0].text).startsWith('npm test'), JSON.stringify(r.lines) + ' pre ' + r.pre.status + ' post ' + r.po.status);
-  expect('clock: a long build gets no message', r.said.trim() === '', r.said.slice(0, 120)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'npm test' }, 'c2'), 5000, d);
-  expect('clock: a call of 5 s gets no line and no message', clean(r.po) && r.lines.length === 0 && r.said.trim() === '', JSON.stringify(r.lines) + r.said.slice(0, 80)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'mytool sleep 60' }, 'c3'), 62000, d); let ctx = '';
+const quiet = (name, ev) => { const r = timed(ev); expect(name, clean(r.po) && r.said.trim() === '' && r.files.length === 0, 'said ' + r.said.slice(0, 80) + ' files ' + r.files.join()); };
+{ const r = timed(post('Bash', { command: 'npm test' }, 95000));
+  expect('clock: a build of 95 s gets one line in the slow list', clean(r.po) && r.lines.length === 1 && r.lines[0].tool === 'Bash' && r.lines[0].ms === 95000 && r.lines[0].noted === false && String(r.lines[0].text).startsWith('npm test') && Array.isArray(r.lines[0].signs) && Number.isFinite(r.lines[0].at), JSON.stringify(r.lines) + ' status ' + r.po.status);
+  expect('clock: a long build gets no message', r.said.trim() === '', r.said.slice(0, 120));
+  expect('clock: the slow list is the only file it writes', r.files.join() === 'slow.jsonl', r.files.join()); }
+quiet('clock: a call of 5 s writes nothing', post('Bash', { command: 'npm test' }, 5000));
+quiet('clock: one millisecond under the limit writes nothing', post('Bash', { command: 'npm test' }, 29999));
+{ const r = timed(post('Bash', { command: 'npm test' }, 30000)); expect('clock: exactly the limit is slow', r.lines.length === 1 && r.lines[0].ms === 30000, JSON.stringify(r.lines)); }
+{ const r = timed(post('Bash', { command: 'mytool sleep 60' }, 62000)); let ctx = '';
   try { ctx = JSON.parse(r.said).hookSpecificOutput.additionalContext; } catch {}
   expect('clock: a noted call that ran 62 s gets the message', clean(r.po) && /wait-guard/.test(ctx) && /62 s/.test(ctx), r.said.slice(0, 200));
   expect('clock: the message names the event PostToolUse', /"hookEventName"\s*:\s*"PostToolUse"/.test(r.said), r.said.slice(0, 120));
-  expect('clock: a noted long call is marked in the slow list', r.lines.length === 1 && r.lines[0].noted === true, JSON.stringify(r.lines)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'mytool sleep 60' }, 'c4'), 3000, d);
-  expect('clock: a noted call that ran 3 s gets no message', clean(r.po) && r.said.trim() === '' && r.lines.length === 0, r.said.slice(0, 120)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'npm run build' }, 'c5'), 31000, d, 'PostToolUseFailure');
-  expect('clock: a call that failed after 31 s is timed too', clean(r.po) && r.lines.length === 1 && r.lines[0].ms === 31000, JSON.stringify(r.lines)); }
-{ const d = newDir(); const po = plain(postOf(door('Bash', { command: 'npm test' }, 'c6')), T0 + 95000, d);
-  expect('clock: a Post with no Pre does nothing', clean(po) && String(po.stdout || '').trim() === '' && slowList(d).length === 0, String(po.stdout).slice(0, 80)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'sleep 45' }, 'c7'), 46000, d);
-  expect('clock: a blocked call is not timed', /"deny"/.test(String(r.pre.stdout)) && r.lines.length === 0, JSON.stringify(r.lines)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'npm run dev' , run_in_background: true }, 'c8'), 95000, d);
-  expect('clock: a background job is not timed', clean(r.po) && r.lines.length === 0, JSON.stringify(r.lines)); }
-{ const d = newDir(); const r = clocked(door(CTX, { language: 'shell', code: 'npm test' }, 'c9'), 40000, d);
-  expect('clock: a door call is timed', r.lines.length === 1 && r.lines[0].tool === CTX && r.lines[0].ms === 40000, JSON.stringify(r.lines)); }
-{ const d = newDir(); const r = clocked(door('Bash', { command: 'npm test -- ' + 'x'.repeat(5000) }, 'c10'), 40000, d);
-  expect('clock: the text in the slow list is cut short', r.lines.length === 1 && String(r.lines[0].text).length <= 300, r.lines.length + ' lines, text ' + (r.lines[0] ? String(r.lines[0].text).length : 0)); }
-{ const d = newDir(); const sidp = 'clock-poll'; const ev = door('Bash', { command: 'npm test' }, 'c11'); ev.session_id = sidp; plain(ev, T0, d);
-  const p = plain({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sidp, tool_input: {} }, T0 + 60000, d);
-  expect('clock: an open clock record is not a running script for Poll', /"deny"/.test(String(p.stdout)), String(p.stdout).slice(0, 100)); }
-{ const d = newDir(); const two = [door('Bash', { command: 'npm test' }, 'c12a'), door('Bash', { command: 'npm run lint' }, 'c12b')]; two[1].session_id = two[0].session_id;
-  plain(two[0], T0, d); plain(two[1], T0 + 1000, d); plain(postOf(two[1]), T0 + 41000, d); plain(postOf(two[0]), T0 + 91000, d); const l = slowList(d);
-  expect('clock: two calls of one caller are timed each by its own id', l.length === 2 && l.some(x => x.ms === 40000) && l.some(x => x.ms === 91000), JSON.stringify(l.map(x => x.ms))); }
+  expect('clock: a noted long call is marked in the slow list', r.lines.length === 1 && r.lines[0].noted === true, JSON.stringify(r.lines));
+  expect('clock: reading the call again adds nothing to the unknown list', !r.files.includes('unknown.jsonl'), r.files.join()); }
+quiet('clock: a noted call that ran 3 s gets no message', post('Bash', { command: 'mytool sleep 60' }, 3000));
+{ const r = timed(post('Bash', { command: 'npm run build' }, 31000, 'PostToolUseFailure')); expect('clock: a call that failed after 31 s is timed too', clean(r.po) && r.lines.length === 1 && r.lines[0].ms === 31000 && r.said.trim() === '', JSON.stringify(r.lines) + r.said.slice(0, 80)); }
+{ const r = timed(post('Bash', { command: 'mytool sleep 60' }, 62000, 'PostToolUseFailure')); expect('clock: the message of a failed call names PostToolUseFailure', /"hookEventName"\s*:\s*"PostToolUseFailure"/.test(r.said) && /62 s/.test(r.said), r.said.slice(0, 160)); }
+quiet('clock: an end event with no run time writes nothing', post('Bash', { command: 'npm test' }, undefined));
+quiet('clock: a run time that is text writes nothing', post('Bash', { command: 'npm test' }, '95000'));
+quiet('clock: a negative run time writes nothing', post('Bash', { command: 'npm test' }, -95000));
+quiet('clock: a run time of null writes nothing', post('Bash', { command: 'npm test' }, null));
+quiet('clock: a background job is not timed', post('Bash', { command: 'npm run dev', run_in_background: true }, 95000));
+quiet('clock: a door background job is not timed', post(CTX, { language: 'shell', code: 'npm run dev', background: true }, 95000));
+quiet('clock: Poll is not timed', post('Poll', {}, 60000));
+quiet('clock: a tool the guard does not check is not timed', post('Read', { file_path: 'x' }, 95000));
+{ const r = timed(post(CTX, { language: 'shell', code: 'npm test' }, 40000)); expect('clock: a door call is timed', r.lines.length === 1 && r.lines[0].tool === CTX && r.lines[0].ms === 40000 && String(r.lines[0].text).startsWith('npm test'), JSON.stringify(r.lines)); }
+{ const r = timed(post(BW, { operation: 'for_condition', wait: { condition: 'load_state', load_state: { state: 'load' } } }, 45000)); expect('clock: a browser wait with no limit that ran 45 s gets the message', /45 s/.test(r.said) && r.lines.length === 1 && r.lines[0].noted === true, r.said.slice(0, 120) + JSON.stringify(r.lines)); }
+{ const r = timed(post('Bash', { command: 'npm test -- ' + 'x'.repeat(5000) }, 40000)); expect('clock: the text in the slow list is cut short', r.lines.length === 1 && String(r.lines[0].text).length <= 300, r.lines.length + ' lines, text ' + (r.lines[0] ? String(r.lines[0].text).length : 0)); }
+{ const r = timed(post('Bash', { command: 'sleep 45' }, 46000)); expect('clock: an end event never denies', clean(r.po) && !/"deny"/.test(r.said), r.said.slice(0, 120)); }
+{ const d = newDir(); const pre = door('Bash', { command: 'npm test' }, 'c20'); const r0 = plain(pre, T0, d);
+  expect('clock: a start event of a shell call writes no file', clean(r0) && listDir(d).length === 0, listDir(d).join()); }
+{ const d = newDir(); const ev = post('Bash', { command: 'npm test' }, 95000); plain(ev, T0, d);
+  const p = plain({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: ev.session_id, tool_input: {} }, T0 + 1000, d);
+  expect('clock: a slow line is not a running script for Poll', /"deny"/.test(String(p.stdout)), String(p.stdout).slice(0, 100)); }
+{ const d = newDir(); timed(post('Bash', { command: 'npm test' }, 40000), d); const r = timed(post('Bash', { command: 'npm run lint' }, 91000), d);
+  expect('clock: two slow calls give two lines', r.lines.length === 2 && r.lines[0].ms === 40000 && r.lines[1].ms === 91000, JSON.stringify(r.lines.map(x => x.ms))); }
+{ const d = newDir(); const ev = post('REPL', { code: 'const x = await build(); x' }, 35000); const r = timed(ev, d);
+  expect('clock: a script call that held 35 s is in the slow list', r.lines.length === 1 && r.lines[0].tool === 'REPL' && r.lines[0].ms === 35000, JSON.stringify(r.lines)); }
+
+// ---- round 7: reader holes seen while checking the build (PLAN-round7.md section 3b)
+check('door ctx_execute: a language the table does not name is read as shell', door(CTX, { language: 'bash', code: 'sleep 45' }), 'block', 'LongPause');
+uncaught('door ctx_execute: plain work in a language the table does not name', door(CTX, { language: 'ruby', code: 'puts 1 + 1' }));
+check('python: a pause written as a product', sh('python -c "import time; time.sleep(5 * 60)"'), 'block', 'LongPause');
+check('python: a short pause written as a product', sh('python -c "import time; time.sleep(2 * 3)"'), 'pass', 'ShortPause');
+check('door ide: a pause written as a product', door(IDE, { code: 'import time\ntime.sleep(5 * 60)' }), 'block', 'LongPause');
+check('shell: arithmetic the reader cannot work out is not a short pause', sh('sleep $((1 << 2 + 3))'), 'block');
 
 // ---- unknown bin: passes, and is written to the list
 {

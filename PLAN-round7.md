@@ -23,9 +23,10 @@ So round 7 has two parts: **doors** (tools the guard does not look at today) and
 | `mcp__ide__executeCode` takes `code` (python) | the tool's input schema |
 | `mcp__synapse__browser_wait` takes `operation: "for_condition"` and `wait: {condition, <condition>: {…, timeout_ms, polling_interval_ms}}` | the tool's schema, and its own error message listing the accepted fields |
 | Of 17,655 timed real calls, 16 ran 30 s or more and passed; all 16 were real work (browser tests) | the clock measurement of round 5 (`break/clock-stage.mjs`) |
-| Pre and Post of one call carry the same `tool_use_id`; a subagent has its own `agent_id` | measured live in round 5 |
+| A real PostToolUse event carries `duration_ms`, `tool_input` and `tool_use_id` | the key list of real events written by the probe hook: 149 of 149 PostToolUse events of REPL and Poll had a numeric `duration_ms` (2026-12-18 20:27 IST) |
+| Whether a PostToolUseFailure event carries `duration_ms` | NOT measured: no failure event was in the probe log. The clock times any end event that has the field and ignores one that has not |
 
-The last-but-one row decides the shape of the clock: time alone cannot tell work from waiting, so the clock must not block or nag by time alone.
+The row about the 16 long real calls decides the shape of the clock: time alone cannot tell work from waiting, so the clock must not block or nag by time alone.
 
 ## 3. Doors
 
@@ -41,14 +42,26 @@ A door is a tool whose input holds a text the guard already knows how to read. N
 
 Rules that hold for every door: the background sign `&` is not trusted (as for the Serena shell, round 6 rule 16); a call with no sign is not caught by the net and loads nothing more than today.
 
+## 3b. Reader holes seen while checking the first build
+
+Found by the builder and by the coordinator's probes on 2026-12-18; each is a check in "round 7: reader holes".
+
+1. `ctx_execute` with a language the table does not name (the tool accepts any text there, for example `bash`) was not read at all. Rule: such a text is read as a shell text.
+2. Inline python read only the first number of a pause: `time.sleep(5 * 60)` passed as 5 s. Rule: a product or sum of plain numbers is worked out; anything the reader cannot work out is a pause of unknown length.
+3. `sleep $((1 << 2 + 3))` was worked out wrongly (7 instead of 32) and passed. Rule: shell arithmetic with an operator the reader does not know is a pause of unknown length, never a guessed number.
+
 ## 4. The clock
 
-1. **Record.** For every call of a clocked tool that the guard lets through, PreToolUse appends one START record (caller, `tool_use_id`, time, tool, whether the call got a note, the first characters of the text). PostToolUse and PostToolUseFailure append nothing; they find the START of the same `tool_use_id` and take the real run time.
-2. **Its own file.** Clock records live in their own file in the state folder, one file per day. The Poll rule of round 6 (a running script) never reads them, and the clock never reads the script log.
-3. **The slow list.** A call that ran for the limit (config, 30 s) or more gets one line in `<state folder>/slow.jsonl`: `{at, tool, ms, noted, signs, text}`, text cut to the length in config. Same care as the unknown list: one append, a size limit from config, a write failure changes nothing.
-4. **The message.** Only one case tells the agent: the call got a note at PreToolUse (the unknown bin: something that can wait and could not be measured) and then really ran for the limit or more. Then PostToolUse answers `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "wait-guard: this call ran <n> s and held a wait the guard could not measure. …"}}`. Every other long call gets no message: a long build is work.
-5. **Not clocked:** `Poll` (its own rules), a call the guard blocked (it never ran), background jobs.
-6. **Contract** as in round 6: exit 0, one JSON object or nothing on stdout, nothing on stderr, no file deleted or rewritten, writes only in the state folder. A Post with no START does nothing.
+The first build (commit of 2026-12-18 20:15 IST) followed the first version of this section: a START record per call in a file per day, and a search for it at the end of the call. The coordinator's check showed two faults of that plan, not of the builder: the day files grow by about 10 MB a day and are never removed, and an end event with no START read every day file (0.86 s on 77 MB). The measurement in section 2 makes all of it unnecessary: the end event itself says how long the call ran and what the call was.
+
+1. **No record.** The clock writes nothing when a call starts. It acts only on PostToolUse and PostToolUseFailure of a clocked tool, and only when the event has a numeric `duration_ms` of zero or more.
+2. **Under the limit** (config, 30 s): nothing is read, nothing is written, nothing is said.
+3. **At the limit or more:** the clock reads the event's own `tool_input` the way the start event was read (same sorter, net, readers, belt), without changing any state and without writing to the unknown list. That gives: is it a background job (then stop), did it get a note, its signs, its text.
+4. **The slow list.** One line in `<state folder>/slow.jsonl`: `{at, tool, ms, noted, signs, text}`, text cut to the length in config (300). Same care as the unknown list: one append, a size limit from config (1 MiB), a write failure changes nothing. It is the only file the clock writes.
+5. **The message.** Only when the call got a note (the unknown bin: something that can wait and could not be measured) and ran for the limit or more: `{"hookSpecificOutput": {"hookEventName": "<the event>", "additionalContext": "wait-guard: this call ran <n> s and held a wait the guard could not measure. …"}}`. Every other long call gets no message: a long build is work.
+6. **Not clocked:** `Poll`, background jobs, tools the guard does not check, an event with no usable `duration_ms`. An end event never denies.
+7. **Contract** as in round 6: exit 0, one JSON object or nothing on stdout, nothing on stderr, no file deleted or rewritten, writes only in the state folder.
+8. The script log of round 6 (START and END of a REPL script, for the Poll rule) is untouched and is not the clock's business.
 
 The slow list is the measurement of round 5 made permanent: it shows which real calls ran long, and a wait that slipped past the readers shows up there. New rules come from that list, not from more guessing.
 
@@ -66,15 +79,15 @@ The slow list is the measurement of round 5 made permanent: it shows which real 
 | `src/config.json` | the door table (tool, fields, reader, background rule), the clocked tools, the clock limit, text length, slow-list size |
 | `src/HookEvent.mjs` / the sorter | name the kind of a door call from the table; no tool name in code |
 | `src/Belt.mjs` | hand a door's text to the existing reader; a list of texts is read one after the other |
-| `src/Clock.mjs` (new) | owns section 4: START record, run time, slow list, the message |
+| `src/Clock.mjs` (new) | owns section 4: run time from the end event, the re-read, slow list, the message |
 | `src/stations/*` | no new station expected: a door gives the items the stations already know |
 | `wait-guard.mjs` | PostToolUse of a clocked tool goes to the clock |
 
-One class owns one rule; no class that only passes a call on; every tool name, word list and number in config. A call the net does not catch still loads only the entry, HookEvent, JsonId, Net and config; the clock's START write must not load the readers.
+One class owns one rule; no class that only passes a call on; every tool name, word list and number in config. A start event the net does not catch still loads only the entry, HookEvent, JsonId, Net and config. An end event under the limit loads no reader, belt or station.
 
 ## 7. Tests (written first by the coordinator)
 
-`stations.test.mjs`, sections "round 7: doors" and "round 7: the clock". All red on commit 4aed2ab. The clock checks run the real hook (not `--explain`) with `WAIT_GUARD_NOW` set, a Pre and then a Post of the same `tool_use_id`. All 194 checks of round 6, the 117 round 5 cases (2 known failures) and the four attack suites must hold as they are.
+`stations.test.mjs`, sections "round 7: doors" and "round 7: the clock". All red on commit 4aed2ab. The clock checks send the real hook (not `--explain`) one end event with `duration_ms` and `tool_input`, as a real event has them. All 194 checks of round 6, the 117 round 5 cases (2 known failures) and the four attack suites must hold as they are.
 
 ## 8. Install (the coordinator, after the build is checked)
 
@@ -87,3 +100,5 @@ Reading script files (D8). A name built at run time. Tools of servers that are n
 ## 10. Work log
 
 - 2026-12-18 20:05 IST: plan written from his answers and the measurements above.
+- 2026-12-18 20:15 IST: first build by Codex Astra: 234 of 234 checks, attack suites unchanged. Coordinator's read of the code: the plan's START records grow without end and are searched in full when no START exists; a condition on `transcript_path` was added only to keep old file-count checks green.
+- 2026-12-18 20:30 IST: measured that real end events carry `duration_ms`; section 4 rewritten (no record at all); section 3b added; clock checks rewritten (254 checks, 18 red on the first build).
