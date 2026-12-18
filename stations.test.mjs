@@ -165,25 +165,25 @@ check('ShortPause: a retry of 3 tries, 1.5 s apart', js('for (let k = 0; k < 3; 
   const dir = newDir();
   plain(js('log(1)', 'p3', 'a'), T0, dir);
   plain(end('p3', 'a'), T0 + 5000, dir);
-  check('PollAfterEnd: the first Poll after a script ended', poll('p3'), 'pass', 'PollAfterEnd', T0 + 10000, dir);
-  check('PollAfterEnd: explain did not use it up', poll('p3'), 'pass', 'PollAfterEnd', T0 + 10000, dir);
-  const first = plain(poll('p3'), T0 + 10000, dir);
-  if (!first.stdout.trim()) passed++; else fail('PollAfterEnd: the real first Poll passes', first.stdout.slice(0, 80));
-  check('PollAfterEnd: the second Poll for the same end', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 12000, dir);
-  const second = plain(poll('p3'), T0 + 12000, dir);
-  if (second.stdout.includes('"deny"') && second.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('PollAfterEnd: the real second Poll is denied and names its station', second.stdout.slice(0, 120));
+  check('Poll: 5 s after the script ended is a wait', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+  const real = plain(poll('p3'), T0 + 10000, dir);
+  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after the end is denied and names its station', real.stdout.slice(0, 120));
 }
 {
   const dir = newDir();
   plain(js('log(1)', 'p4', 'a'), T0, dir);
-  plain(end('p4', 'a'), T0 + 5000, dir);
-  check('PollAfterEnd: 61 s after the end is too late', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 66000, dir);
+  plain(end('p4', 'a'), T0 + 1000, dir);
+  check('Poll: a start 3 s old, already ended, still pairs with its Poll', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3000, dir);
+  check('Poll: 3 001 ms after that start is a wait', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
 }
 {
   const dir = newDir();
   plain(js('log(1)', 'p5', 'a'), T0 + 3600000, dir);
   plain(end('p5', 'a'), T0 + 3601000, dir);
-  check('Poll: a start and an end from the future are ignored', poll('p5'), 'block', 'PollWithNothingRunning', T0, dir);
+  check('Poll: an ended script an hour in the future opens nothing', poll('p5'), 'block', 'PollWithNothingRunning', T0, dir);
+  plain(js('await build()', 'p6', 'b'), T0 + 3600000, dir);
+  check('Poll: a running script counts whatever the clock did', poll('p6'), 'pass', 'PollWithRunningScript', T0, dir);
+  check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
 // ---- the plain answer names the station

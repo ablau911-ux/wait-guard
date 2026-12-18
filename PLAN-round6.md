@@ -81,10 +81,11 @@ Order matters and is fixed. Numbers come from `config.json` (today: long wait 30
 | # | Station | Rule | Answer |
 |---|---|---|---|
 | 1 | `PollWithRunningScript` | a script of this caller has a start with no end, younger than 2 h; or the last start is 0 to 3 s old | pass |
-| 2 | `PollAfterEnd` | a script of this caller ended in the last 60 s and no Poll was passed for that end yet | pass, once per end |
-| 3 | `PollWithNothingRunning` | everything else | block |
+| 2 | `PollWithNothingRunning` | everything else | block |
 
-Clock rule for all three: a start or end with a time later than now is ignored (closes the "clock moved back" breaks). An id that is not text is stored as its JSON text (closes the numeric-id breaks).
+Clock rules. The 3 s window is two-sided: the last start counts when it is at most 3 s before or 3 s after now, so a small clock correction changes nothing and a start an hour "in the future" opens no window. A start with no end counts as running for 2 h, the 2 h mark included, also when its time is later than now (a script that runs is running whatever the clock did). Ids: a start and an end pair when their ids are equal as JSON values; a missing, null or empty id all mean "no id" and pair with each other; any text id pairs, whatever characters it holds; one end closes every start of its id. A record that is not exactly `[kind, id, time]` with a known kind and a finite time is skipped and changes nothing. A caller key that cannot be built (for example an id nested too deep to serialise) is no evidence: the Poll is blocked, nothing crashes.
+
+Removed on 2026-12-18 16:25 IST: a station `PollAfterEnd` (one free Poll after each ended script). It was the coordinator's addition, it contradicted the rule "a Poll is allowed only while a script runs" and about 70 existing checks, and what it fixed is small (a refused Poll whose result arrives with the next turn anyway).
 
 ### Belt for one shell command
 
@@ -115,7 +116,7 @@ Reader facts that closed breaks depend on: a brace inside a loop header (`{1..30
 | 4 | `BusyLoop` | a loop that only reads the clock or has an empty body | block | `while (Date.now() < end) {}` |
 | 5 | `PauseInLoop` | as the shell rule | block | `while (!up && tries < 20) { ...; await sleep(8000) }` (160 s) |
 | 6 | `PauseOfUnknownLength` | as the shell rule | block | `await sleep(ms)` with no value for ms in the script |
-| 7 | `LongPause` | fixed pauses of the whole script, added up, reach 30 s; a shell snippet's pauses count in the same sum | block | `await sleep(45000)`; three `sleep(20000)` |
+| 7 | `LongPause` | fixed pauses of the whole script, added up, reach 30 s; a shell snippet's pauses count in the same sum; pauses that run side by side (members of one `Promise.all` / `allSettled`, or a `.map` of pauses given to one) count once, as the longest of them | block | `await sleep(45000)`; three `sleep(20000)`; not `await Promise.all([sleep(20000), sleep(20000)])` (20 s) |
 | 8 | `ShortPause` | less than 30 s in all | pass | `await sleep(1500)`; `for (i<4) { key('Tab'); await sleep(500) }` (2 s) |
 
 What `ScriptReader` must resolve so the stations can compare: number forms (`6e4`, `0x..`, `1_000`, sums and products of literals, `n` suffix); a constant defined once in the script as a number; a default parameter value; `Math.min(x, N)` (N is the length); a conditional of two numbers (the larger); helper functions that only pause (`const delay = ms => new Promise(r => setTimeout(r, ms))`, `function pause(ms) { return sleep(ms) }`) at each call site; aliases of `sleep` (`const s = sleep`, `sleep.call`, `(0, sleep)(…)`, `[sleep][0](…)`, `sleep?.(…)`, destructured from `self`/`globalThis`); a promise stored and awaited later; `for await`, unbraced loops, `.map`/`.reduce` chains over a pause; recursion by reference (`.then(tick)`, `setTimeout(tick, …)`); a regex literal (decided by the token before the slash), so a quote in it opens no string; template interpolation `${ }` is code. A function named like a method it calls (`start` calling `server.start()`) is not recursion. `.timeout(ms)` under 30 s anywhere in a shell call's chain makes that call short. Shell snippets (`$\`…\``, `$("…")`, `tools.Bash({command})`, `tools.PowerShell({command})`) go through `ShellReader` and the shell belt, with the loop count of the place they stand in; a snippet with an interpolated pause length is of unknown length unless the value resolves.
@@ -175,4 +176,5 @@ Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-gua
 ## Work log
 
 - 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
+- 2026-12-18 16:25 IST: first build checked. The plan was wrong in one place and unclear in two: `PollAfterEnd` removed; the clock and id rules written out; pauses side by side count as the longest. One fix round follows.
 - 2026-12-18 16:00 IST: `stations.test.mjs` written (88 checks) and seen red on round 5 (86 red; the 2 green ones check that nothing is printed or written). Decisions D1, D2 and D4 are on the owner's board as questions 239 to 241; the build starts on the plan's choices.
