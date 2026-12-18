@@ -197,9 +197,33 @@ A read-only reviewer (Sonnet) read the build against this plan. The coordinator 
 
 Not in round 6: a name built at run time in a script (`globalThis['set' + 'Timeout']`).
 
+## 5c. Rules from the second review (2026-12-18 18:25 IST)
+
+A second read-only reviewer (Sonnet) read the two fix rounds (commits 065815f and 22bdba7). The coordinator ran its inputs: 51 of 52 gave the wrong answer. Contract, speed and the Poll rules were clean. Checks: `stations.test.mjs`, section "found by the second review" (50 red on 22bdba7, 2 guards green).
+
+**Scope line (the coordinator's, to stop an endless tail).** The guard stops habits, not an agent that sets out to hide a wait. In scope: every shape an agent writes in ordinary work. Out of scope: spellings nobody writes by accident (brace expansion `{sleep,60}`, `env -S`, a backtick inside a PowerShell command word, a name built at run time). A wait that slips through in real use is to be caught by the clock (round 7), not by more grammar.
+
+Waits that passed:
+13. **Code handed to an interpreter.** A here-document or `-` input to an interpreter or shell on the config list (`python3 - <<'EOF'`, `node - <<'EOF'`, `bash <<'EOF'`) is read as inline code of that interpreter. Text piped into an interpreter goes to the unknown bin, like text piped into a shell.
+14. **A loop count that cannot be read is unknown, never 1.** `seq 1 $N`, `seq 1 ${MAX}`: with a known value the count is used, without one the loop is of unknown count.
+15. **Shell tools called from a script.** Every shell tool on the config list (`tools.Bash`, `tools.PowerShell`, `tools.mcp__serena__execute_shell_command`) is read as a shell text. A command taken from a list of written texts (`for (const c of ['sleep 40', 'sleep 40'])`) is read per text.
+16. **The background sign depends on the shell.** In the Serena shell tool and inside `cmd /c "…"` an ampersand joins commands; it never makes a background job. Which tools have a background sign is in config.
+17. **A command that runs its words.** For a runner on the config list (`docker exec`, `docker run`, `kubectl exec`, `kubectl run`, `find -exec`, `su -c`, `flock -c`, `git rebase -x`, like `ssh` and `wsl` before) the words or the quoted text behind it are read as a command line: a pause is a pause, a follow is a follow. (This replaces the note for `find -exec` and `docker exec` in rule 5.)
+18. **Follow tools and flags are per tool, in config.** `docker-compose logs -f`, `oc logs -f`, `aws logs tail --follow`, `tail -fn100`, `Get-Content -Wait:$true`, and in PowerShell `type` / `cat` with `-Wait`. `journalctl -F` lists field values and is no follow.
+19. **PowerShell assignment.** `$x = <command>` is read for the command on its right.
+20. **Inline python.** A `for` over `range(n)` with a pause is a counted loop; `asyncio.sleep` is a pause. `ping6` is a probe like `ping`.
+
+Ordinary work that was blocked:
+21. **`timeout` in front of a command is a limit, also when its length is a name** (`timeout $T npm test`). It is a pause only where it stands alone (`timeout /t 60`).
+22. **`wait` is not a follow.** The shell's `wait` brings the background jobs of the same command to the front: pauses and follows inside them count as if in the foreground (`sleep 300 & wait` blocks); real work in them passes (`npm test & npm run lint & wait`). `Wait-Process` with `-Timeout n` is a pause of n seconds.
+23. **Asking is not running.** `command -v sleep` asks whether a command exists. `ping` with a count is counted whatever other flags it has (`-t 64` is a TTL there).
+24. **Loops and branches.** A `while read` loop over input ends by itself and is never a busy loop. `if` and `else` are two ways through: the longer one counts, they are not added up.
+25. **Item text.** An item shows the text as written; an inserted value shows as `${name}`, never as `NaN`. An unknown command with the word `watch` gets no note (rule 12).
+
 ## Work log
 
 - 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
+- 2026-12-18 18:25 IST: fix round 3 checked (commit 22bdba7): stations 144 of 144, attacks 1,005 of 1,019, replay 72 blocked (about 51 clear waits, about 20 pacing in loops of unknown count, 1 script that does not parse), sample of 3,744 real calls: 0 notes, 9 blocks. Second review: 51 of 52 inputs confirmed wrong. Section 5c written with a scope line; 50 checks red. The find -exec and docker exec checks changed from note to block (rule 17).
 - 2026-12-18 17:50 IST: fix round 2 checked (commit 065815f): stations 134 of 134, attack suites unchanged, replay 79 blocked with one new wrong block (two reads with a time limit added up as 40 s). A sample of 3,742 real calls: 2,836 not caught by the net, 670 passed as mention, 225 noted, 7 blocked. The notes come from my rule 5 being too wide and from the build noting every unclaimed sign. Rule 12 written, 10 checks added, all red.
 - 2026-12-18 17:10 IST: independent review (Sonnet, read-only) of commit 0ba5222. No contract break and no executed input found; Poll rules clean. 36 of 38 reader inputs confirmed wrong by my own runs (waits behind wrapper flags, case in a loop, PowerShell quoting, a lost block when a reader gives up, five inputs that take 3 to 20 s). Section 5b written, 39 checks added, all red. One fix round follows.
 - 2026-12-18 16:55 IST: the fix round checked: 1,005 of 1,019 attacks held. A replay of 29,860 real calls: 81 blocked (round 5: 85), 13 old wrong blocks gone, 9 new blocks. Of the 9: 3 are a fault (a loop over a list with an empty body called a busy loop; rule written out above, 7 checks added, 3 red), 2 are scripts that do not parse, 4 follow D1 and D2 on real work with pacing.

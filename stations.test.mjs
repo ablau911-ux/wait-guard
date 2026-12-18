@@ -176,8 +176,6 @@ check('LongPause: PowerShell path that ends in a backslash before it', ps('Set-L
 // inline code and commands that run their words
 check('LongPause: python sleep written as 1e3', sh('python -c "import time; time.sleep(1e3)"'), 'block', 'LongPause');
 check('PauseOfUnknownLength: python sleep of a name', sh('python3.12 -c "import time; time.sleep(n)"'), 'block', 'PauseOfUnknownLength');
-check('unknown: find -exec runs its words', sh('find . -exec sleep 60 {} \\;'), 'note', 'UnknownBin');
-check('unknown: docker exec runs its words', sh('docker exec c sleep 60'), 'note', 'UnknownBin');
 check('unknown: text piped into a shell', sh("echo 'sleep 60' | sh"), 'note', 'UnknownBin');
 check('unknown: a bare sleep word after a command nobody listed', sh('mytool sleep 60'), 'note', 'UnknownBin');
 // script reader
@@ -218,6 +216,38 @@ noNote('no note: the word tail as a name', js('const tail = lines.slice(-5); log
 noNote('no note: a test name that holds the letters of sleep and ping', sh('python -m unittest test_sleeping_transcriber'));
 noNote('no note: ForEach with a comment in PowerShell', ps('$list | ForEach-Object { # each one\n  Write-Host $_ }'));
 noNote('no note and no pause: two reads of last lines, each with a time limit', js('const a = await ' + tpl('tail -n 30 a.txt') + '.timeout(20000); const b = await ' + tpl('tail -n 10 b.txt') + '.timeout(20000); log(a, b)'));
+
+// ---- found by the second review (2026-12-18 18:25 IST): every input below gave the wrong answer on commit 22bdba7 (plan section 5c)
+const SER = 'mcp__serena__execute_shell_command';
+// waits that passed
+check('LongPause: python code from a here-document', sh("python3 - <<'EOF'\nimport time\ntime.sleep(60)\nEOF"), 'block', 'LongPause');
+check('a node timer of 60 s from a here-document', sh("node - <<'EOF'\nsetTimeout(() => {}, 60000)\nEOF"), 'block');
+check('LongPause: a shell script from a here-document', sh("bash <<'EOF'\nsleep 60\nEOF"), 'block', 'LongPause');
+check('unknown: python code piped into the interpreter', sh('echo "import time; time.sleep(60)" | python3'), 'note', 'UnknownBin');
+check('PauseInLoop: seq up to a name with no value', sh('for i in $(seq 1 $N); do curl -s x; sleep 5; done'), 'block', 'PauseInLoop');
+check('seq up to a name with the value 60, 5 s each', sh('N=60; for i in $(seq 1 $N); do curl -s x; sleep 5; done'), 'block');
+check('PauseInLoop: seq up to a name in braces', sh('for i in $(seq 1 ' + D + 'MAX}); do curl -s x; sleep 5; done'), 'block', 'PauseInLoop');
+check('LongPause: the Serena shell tool called from a script', js("await tools.mcp__serena__execute_shell_command({command: 'sleep 45'})"), 'block', 'LongPause');
+check('commands taken from a list in a script', js("for (const c of ['sleep 40', 'sleep 40']) { await tools.Bash({command: c}) }"), 'block');
+check('LongPause: the Serena shell has no background sign, timeout', sh('timeout /t 60 & echo done', SER), 'block', 'LongPause');
+check('LongPause: the Serena shell has no background sign, ping', sh('ping -n 60 127.0.0.1 >nul & echo done', SER), 'block', 'LongPause');
+check('LongPause: the Serena shell has no background sign, sleep', sh('sleep 60 &', SER), 'block', 'LongPause');
+check('LongPause: inside cmd /c the ampersand joins commands', sh('cmd /c "timeout /t 60 & echo done"'), 'block', 'LongPause');
+for (const [n, c] of [['docker exec', 'docker exec -it web tail -f /var/log/app.log'], ['kubectl exec', 'kubectl exec pod -- tail -f /var/log/x'], ['find -exec', "find . -name '*.log' -exec tail -f {} +"], ['docker-compose logs', 'docker-compose logs -f web'], ['oc logs', 'oc logs -f pod/x'], ['aws logs tail', 'aws logs tail /x --follow'], ['tail -fn100', 'tail -fn100 app.log']]) check('EndlessFollow: ' + n, sh(c), 'block', 'EndlessFollow');
+for (const [n, c] of [['Get-Content -Wait:$true', 'Get-Content app.log -Wait:$true'], ['type -Wait', 'type app.log -Wait'], ['cat -Wait', 'cat app.log -Wait -Tail 10'], ['behind an assignment', '$out = Get-Content app.log -Wait']]) check('EndlessFollow: PowerShell ' + n, ps(c), 'block', 'EndlessFollow');
+for (const [n, c] of [['ping', '$o = ping -n 60 localhost'], ['Test-Connection', '$r = Test-Connection localhost -Count 60 -Quiet'], ['Start-Sleep', '$x = Start-Sleep 60']]) check('a PowerShell wait behind an assignment: ' + n, ps(c), 'block');
+for (const [n, c] of [['su -c', 'su -c "sleep 60" root'], ['docker run sh -c', 'docker run --rm alpine sh -c "sleep 60"'], ['kubectl run sh -c', 'kubectl run x --image=busybox -- sh -c "sleep 60"'], ['flock -c', 'flock /tmp/l -c "sleep 60"'], ['git rebase -x', "git rebase -x 'sleep 60' HEAD~3"], ['docker exec', 'docker exec c sleep 60'], ['find -exec', 'find . -exec sleep 60 {} \\;']]) check('LongPause: a command that runs its words, ' + n, sh(c), 'block', 'LongPause');
+check('a python loop of 60 times 2 s', sh('python -c "import time\nfor i in range(60): time.sleep(2)"'), 'block');
+check('LongPause: python asyncio.sleep', sh('python -c "import asyncio; asyncio.run(asyncio.sleep(60))"'), 'block', 'LongPause');
+check('ping6 with a count of 60', sh('ping6 -c 60 ::1'), 'block');
+check('a background sleep that the same command waits for', sh('sleep 300 & wait'), 'block');
+// ordinary work that was blocked
+for (const [n, c] of [['a time limit from a name', 'timeout $T npm test'], ['a time limit from a name with a default', 'timeout ' + D + 'TEST_TIMEOUT:-120} npm test'], ['a time limit from a quoted name', 'timeout "$T" pytest -x'], ['wait for the own server after the work', 'node server.js & PID=$!; sleep 2; curl -s localhost:3000; kill $PID; wait $PID'], ['two jobs side by side and wait', 'npm test & npm run lint & wait'], ['command -v asks if timeout exists', 'command -v timeout >/dev/null && echo yes'], ['command -v sleep', 'command -v sleep'], ['ping with a count and a Linux TTL', 'ping -c 3 -t 64 8.8.8.8'], ['journalctl -F lists field values', 'journalctl -F _SYSTEMD_UNIT'], ['a while read loop over a file', 'while IFS= read -r l; do :; done < f']]) check('pass: ' + n, sh(c), 'pass');
+check('pass: Wait-Process with a limit of 20 s', ps('Wait-Process -Id 1 -Timeout 20'), 'pass');
+check('ShortPause: if and else are two ways, not a sum', js('if (ok) { await sleep(20000) } else { await sleep(20000) }'), 'pass', 'ShortPause');
+noNote('no note: an unknown command with the word watch', js('const r = await ' + tpl(D + 'bin} watch --run ' + D + 'file}') + '; log(r)'));
+{ const r = explain(js('await ' + tpl(D + 'tool} sleep 60')));
+  if ((r.items || []).some(i => /NaN/.test(String(i.text)))) fail('an item shows the text as written, not NaN', JSON.stringify(r.items.map(i => i.text))); else passed++; }
 
 // ---- unknown bin: passes, and is written to the list
 {
