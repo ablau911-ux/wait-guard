@@ -197,9 +197,27 @@ answer('speed: a sleep of 100,000 digits', js('await sleep(' + '9'.repeat(100000
 answer('speed: a loop list of 100,000 digits', sh('for i in ' + '9'.repeat(100000) + '; do sleep 1; done'), 'allow', LIMIT);
 answer('speed: 90,000 open setTimeout calls in a node -e text', sh('node -e "' + 'setTimeout('.repeat(90000) + '"'), null, LIMIT);
 answer('speed: 200,000 nested for headers', js('for('.repeat(200000) + ')'.repeat(200000) + 'sleep(1)'), null, LIMIT);
-{ const d = newDir(); answer('speed: 87,000 follow commands for the unknown list', sh('tail -n 1 x;'.repeat(87000)), 'allow', LIMIT, d);
+{ const d = newDir(); answer('speed: 58,000 unlisted commands with a bare sleep word', sh('mytool sleep 1;'.repeat(58000)), 'allow', LIMIT, d);
   const f = join(d, 'unknown.jsonl'); const n = existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).length : 0;
   if (n < 1 || n > 20) fail('unknown list: one call adds between 1 and 20 lines', n + ' lines'); else passed++; }
+
+// ---- a note is only for something that can wait and cannot be measured (a sample of 3,742 real calls on 2026-12-18 17:45 IST: 225 got a note; plan section 5b rule 12)
+function noNote(name, event) {
+  const r = explain(event);
+  if (r.bin !== 'pass' || (r.items || []).some(i => i.bin !== 'pass')) return fail(name, 'want pass with no note; got ' + r.bin + ' by ' + (r.items || []).map(i => i.station + ':' + i.bin).join(','));
+  if (r.code !== 0 || r.err) return fail(name, 'exit ' + r.code + ' stderr ' + JSON.stringify(r.err));
+  passed++;
+}
+noNote('no note: tail -3 at the end of a pipe', sh('git log --oneline | tail -3'));
+noNote('no note: tail -n of a file', sh('tail -n 15 work/run.log'));
+noNote('no note: tail -c of a file behind rtk', sh('rtk tail -c 700 out.txt'));
+noNote('no note: Get-Content -Tail with no -Wait', ps('Get-Content -Tail 30 a.txt'));
+noNote('no note: a time limit on a build', js('const r = await ' + tpl('npm run build') + '.timeout(600000); log(r)'));
+noNote('no note: the word timeout as a name', js('async function runNode(name, code, timeout = 120000) { return run(name, code, { timeout }); }'));
+noNote('no note: the word tail as a name', js('const tail = lines.slice(-5); log(tail)'));
+noNote('no note: a test name that holds the letters of sleep and ping', sh('python -m unittest test_sleeping_transcriber'));
+noNote('no note: ForEach with a comment in PowerShell', ps('$list | ForEach-Object { # each one\n  Write-Host $_ }'));
+noNote('no note and no pause: two reads of last lines, each with a time limit', js('const a = await ' + tpl('tail -n 30 a.txt') + '.timeout(20000); const b = await ' + tpl('tail -n 10 b.txt') + '.timeout(20000); log(a, b)'));
 
 // ---- unknown bin: passes, and is written to the list
 {
