@@ -145,6 +145,62 @@ check('BusyLoop: while on a condition with an empty body', js("while (!fs.exists
 check('BusyLoop: endless for with an empty body', js('for (;;) {}\nawait sleep(100)'), 'block', 'BusyLoop');
 check('BusyLoop: shell while true with a colon body', sh('while :; do :; done'), 'block', 'BusyLoop');
 
+// ---- found by the review of the build (2026-12-18 17:10 IST): each input below gave the wrong answer or took too long (plan section 5b)
+const rv = newDir(), LIMIT = 2000;
+// The real answer of the hook, not --explain: deny or allow, a clean contract, and the time it took.
+function answer(name, event, want, maxMs, dir = rv) {
+  const t = Date.now(); const r = plain(event, T0, dir); const ms = Date.now() - t;
+  const out = String(r.stdout || ''); let clean = true;
+  if (out.trim()) { try { JSON.parse(out); } catch { clean = false; } }
+  if (r.status !== 0 || r.stderr || !clean) return fail(name, 'exit ' + r.status + ', stderr ' + JSON.stringify(String(r.stderr || '').slice(0, 80)) + ', output ' + JSON.stringify(out.slice(0, 60)));
+  const got = /"deny"/.test(out) ? 'deny' : 'allow';
+  if (want && got !== want) return fail(name, got + ', want ' + want);
+  if (maxMs && ms > maxMs) return fail(name, ms + ' ms, limit ' + maxMs + ' ms');
+  passed++;
+}
+// shell grammar
+check('PauseInLoop: a case inside a while loop', sh('while true; do\n  s=$(gh run view 1 --json status -q .status)\n  case "$s" in completed) break;; *) sleep 10;; esac\ndone'), 'block', 'PauseInLoop');
+check('LongPause: output and errors sent to a file is not a background job', sh('sleep 45 &>/dev/null'), 'block', 'LongPause');
+check('LongPause: a pipe of output and errors is not a background job', sh('sleep 45 |& cat'), 'block', 'LongPause');
+check('a counted loop of 60 s with its output sent to a file', sh('for i in 1 2 3; do sleep 20; done &> /tmp/log'), 'block');
+check('LongPause: inside an open here-document', sh('cat <<EOF\n$(sleep 60)\nEOF'), 'block', 'LongPause');
+check('LongPause: after an array length', sh('n=' + D + '#a[@]}; sleep 60'), 'block', 'LongPause');
+check('LongPause: a command word split by empty quotes', sh('sl""eep 60'), 'block', 'LongPause');
+// wrappers and their flags
+for (const [n, c] of [['sudo -E', 'sudo -E sleep 60'], ['env -i', 'env -i sleep 60'], ['time -p', 'time -p sleep 60'], ['ssh -t', "ssh -t host 'sleep 60'"], ['wsl -e', 'wsl -e sleep 60'], ['wsl -d', 'wsl -d Ubuntu sleep 60'], ['exec', 'exec sleep 60'], ['setsid', 'setsid sleep 60']]) check('LongPause: behind ' + n, sh(c), 'block', 'LongPause');
+check('timeout with a kill flag around real work is a limit', sh('timeout -k 5 600 cargo test'), 'pass');
+check('ShortPause: timeout with a signal flag caps a long sleep at 10 s', sh('timeout -s KILL 10 sleep 60'), 'pass', 'ShortPause');
+// PowerShell quoting
+check('LongPause: PowerShell text with a backtick escape before it', ps('Write-Host "a' + B + 'nb"; Start-Sleep -Seconds 60'), 'block', 'LongPause');
+check('LongPause: PowerShell path that ends in a backslash before it', ps('Set-Location "C:\\dir\\"; Start-Sleep -Seconds 60'), 'block', 'LongPause');
+// inline code and commands that run their words
+check('LongPause: python sleep written as 1e3', sh('python -c "import time; time.sleep(1e3)"'), 'block', 'LongPause');
+check('PauseOfUnknownLength: python sleep of a name', sh('python3.12 -c "import time; time.sleep(n)"'), 'block', 'PauseOfUnknownLength');
+check('unknown: find -exec runs its words', sh('find . -exec sleep 60 {} \\;'), 'note', 'UnknownBin');
+check('unknown: docker exec runs its words', sh('docker exec c sleep 60'), 'note', 'UnknownBin');
+check('unknown: text piped into a shell', sh("echo 'sleep 60' | sh"), 'note', 'UnknownBin');
+check('unknown: a bare sleep word after a command nobody listed', sh('mytool sleep 60'), 'note', 'UnknownBin');
+// script reader
+check('a shell sleep joined to a name with a value', js('const n = 60; await $("sleep " + n)'), 'block');
+check('PauseOfUnknownLength: a tools.Bash sleep joined to a name', js("await tools.Bash({command: 'sleep ' + n})"), 'block', 'PauseOfUnknownLength');
+check('BackgroundJob: tools.Bash with run_in_background', js("await tools.Bash({command: 'sleep 60', run_in_background: true})"), 'pass', 'BackgroundJob');
+check('two helpers that call each other, with a pause', js('async function a(){ await sleep(2000); return b() } async function b(){ return a() } await a()'), 'block');
+check('BusyLoop: while with only a comment in its body', js('while (!ready) { /* spin */ }'), 'block', 'BusyLoop');
+// a reader never loses what it already found
+check('LongPause: kept when a later part has 70 nested brackets', sh('sleep 45; sleep $((' + '('.repeat(70) + '1' + ')'.repeat(70) + '))'), 'block', 'LongPause');
+let chain = 'async function f0(){ await work() }\n';
+for (let i = 1; i <= 22; i++) chain += 'async function f' + i + '(){ await f' + (i - 1) + '(); await f' + (i - 1) + '(); }\n';
+check('LongPause: after 22 helpers that each call the one before twice', js(chain + 'await f22();\nawait sleep(60000)'), 'block', 'LongPause');
+answer('a state folder that cannot be written still blocks a long pause', sh('tail -n 1 x; sleep 45'), 'deny', 0, join(HOOK, 'x'));
+// speed: every input up to 1 MB within 2 s
+answer('speed: a sleep of 100,000 digits', js('await sleep(' + '9'.repeat(100000) + ')'), 'deny', LIMIT);
+answer('speed: a loop list of 100,000 digits', sh('for i in ' + '9'.repeat(100000) + '; do sleep 1; done'), 'allow', LIMIT);
+answer('speed: 90,000 open setTimeout calls in a node -e text', sh('node -e "' + 'setTimeout('.repeat(90000) + '"'), null, LIMIT);
+answer('speed: 200,000 nested for headers', js('for('.repeat(200000) + ')'.repeat(200000) + 'sleep(1)'), null, LIMIT);
+{ const d = newDir(); answer('speed: 87,000 follow commands for the unknown list', sh('tail -n 1 x;'.repeat(87000)), 'allow', LIMIT, d);
+  const f = join(d, 'unknown.jsonl'); const n = existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).length : 0;
+  if (n < 1 || n > 20) fail('unknown list: one call adds between 1 and 20 lines', n + ' lines'); else passed++; }
+
 // ---- unknown bin: passes, and is written to the list
 {
   const dir = newDir();

@@ -173,9 +173,28 @@ Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-gua
 - Other tools that can wait (D4).
 - Any clean-up of temp folders or old state files. The hook deletes nothing; leftovers are listed for the owner.
 
+## 5b. Reader rules found by the review (2026-12-18 17:10 IST)
+
+A read-only reviewer (Sonnet) read the build against this plan. The coordinator ran each of its inputs through the hook: 36 of 38 gave the wrong answer or took too long. The attack suites had none of these shapes; the plan had not said how the readers must treat them. The rules below close that. Each has checks in `stations.test.mjs`, section "found by the review" (39 checks, all red on commit 0ba5222).
+
+1. **Shell grammar.** `case … esac` does not end a loop. `&>`, `&>>` and `|&` are a redirect and a pipe, never the background sign. `${#name[@]}` is not a comment. The body of a here-document whose word is not quoted is read for `$( )`.
+2. **Wrappers.** A wrapper's flags are read per wrapper and by exact case, from config: which flags take a value and which do not (`sudo -E`, `env -i`, `time -p`, `ssh -t`, `wsl -e`, `wsl -d <name>`). `exec` and `setsid` are wrappers. `timeout` with its own flags (`-k <n>`, `-s <signal>`, `--preserve-status`) is still a limit on the command behind it.
+3. **PowerShell.** When the tool is PowerShell the text is read by PowerShell quoting: a backtick escapes, a backslash does not.
+4. **The net sees through word splitting.** For a shell text it also tests the text with quote marks and backslashes taken out, so `sl""eep 60` is caught and the reader joins the word.
+5. **MentionOnly needs a reason.** The sign sits in a comment, inside a quoted argument, or is an argument of a command on the config list of commands that only print, search or store text. A bare sign word after any other command goes to the unknown bin. So does text piped into a shell, and a command that runs its own words (`find -exec`, `docker exec`).
+6. **Inline code.** A pause length written as a number in any form (`1e3`) is read; a name is `PauseOfUnknownLength`. The interpreter name may carry a version (`python3.12`).
+7. **Script reader.** A shell text joined from parts (`"sleep " + n`) is a pause; a part with no known value makes it `PauseOfUnknownLength`. `run_in_background: true` next to `command` is a background job. Helpers that call each other in a ring, with a pause, are a loop of unknown count. A loop body that holds only a comment is empty.
+8. **A reader never loses what it already found.** When a part cannot be read (too deep, too long, the step budget used up) the reader stops that part, keeps every item found so far, and sends the unread part to the unknown bin. Each helper function is read once and its result reused, so helpers that call helpers cost no more than their text. A failure to write the unknown list changes no answer.
+9. **Speed.** Every input up to 1 MB is answered within 2 s. No pattern and no loop may take time that grows with the square of the input.
+10. **Unknown list.** One append per call, at most 20 lines from one call, and no append once the file is over the size named in config.
+11. **Owner's rules.** The add-up rule (D2, and side-by-side pauses counted once) lives in `LongPause`, not in `Belt`. The record format of the script log is read and written by `ScriptLog` only. Every tool name and word list (follow tools and their flags, wrappers, shells, commands that only print, pause commands, interpreters) is in `src/config.json`. Grammar keywords of the shell and of JavaScript stay in the readers. `JsonId.mjs` joins the file table and the list of files an uncaught call loads.
+
+Not in round 6: a name built at run time in a script (`globalThis['set' + 'Timeout']`).
+
 ## Work log
 
 - 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
+- 2026-12-18 17:10 IST: independent review (Sonnet, read-only) of commit 0ba5222. No contract break and no executed input found; Poll rules clean. 36 of 38 reader inputs confirmed wrong by my own runs (waits behind wrapper flags, case in a loop, PowerShell quoting, a lost block when a reader gives up, five inputs that take 3 to 20 s). Section 5b written, 39 checks added, all red. One fix round follows.
 - 2026-12-18 16:55 IST: the fix round checked: 1,005 of 1,019 attacks held. A replay of 29,860 real calls: 81 blocked (round 5: 85), 13 old wrong blocks gone, 9 new blocks. Of the 9: 3 are a fault (a loop over a list with an empty body called a busy loop; rule written out above, 7 checks added, 3 red), 2 are scripts that do not parse, 4 follow D1 and D2 on real work with pacing.
 - 2026-12-18 16:25 IST: first build checked. The plan was wrong in one place and unclear in two: `PollAfterEnd` removed; the clock and id rules written out; pauses side by side count as the longest. One fix round follows.
 - 2026-12-18 16:00 IST: `stations.test.mjs` written (88 checks) and seen red on round 5 (86 red; the 2 green ones check that nothing is printed or written). Decisions D1, D2 and D4 are on the owner's board as questions 239 to 241; the build starts on the plan's choices.
