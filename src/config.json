@@ -20,6 +20,41 @@
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],
+  "clock": {
+    "tools": [
+      "REPL", "Bash", "PowerShell", "mcp__serena__execute_shell_command",
+      "mcp__context-mode__ctx_execute", "mcp__context-mode__ctx_batch",
+      "mcp__synapse__shell", "mcp__ide__executeCode", "mcp__synapse__browser_wait"
+    ],
+    "start": "START",
+    "limitMs": 30000,
+    "slowBytes": 1048576,
+    "readBytes": 65536
+  },
+  "doors": {
+    "mcp__context-mode__ctx_execute": {
+      "field": "code",
+      "language": "language",
+      "readers": {
+        "shell": { "kind": "shell" },
+        "powershell": { "kind": "shell", "powershell": true },
+        "python": { "kind": "inline", "interpreter": "python" },
+        "javascript": { "kind": "script" },
+        "typescript": { "kind": "script" }
+      },
+      "background": { "background": true }
+    },
+    "mcp__context-mode__ctx_batch": { "field": "commands", "kind": "shell", "batch": true },
+    "mcp__synapse__shell": {
+      "field": "command", "args": "args", "kind": "shell",
+      "background": { "operation": "start", "execution_mode": "durable" },
+      "ignore": { "operation": ["status", "cancel"] }
+    },
+    "mcp__ide__executeCode": { "field": "code", "kind": "inline", "interpreter": "python" },
+    "mcp__synapse__browser_wait": {
+      "field": "wait", "condition": "condition", "timeout": "timeout_ms", "kind": "pause"
+    }
+  },
   "signs": [
     "sleep", "Start-Sleep", "Thread.Sleep", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",

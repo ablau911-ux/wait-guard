@@ -28,10 +28,18 @@ export class Belt {
     if (event.kind === 'poll') {
       return [{ ...new ScriptHistory(event).read(), now: event.now, text: event.tool }];
     }
-    if (event.kind === 'shell') return new ShellReader().read(event.text, {
-      background: event.background,
-    }, event.tool);
-    return new ScriptReader().read(event.text);
+    if (event.background) return [{ shell: true, background: true, text: event.text }];
+    if (event.kind === 'pause') {
+      const type = event.ms === undefined ? 'unknown' : 'pause';
+      return [{ type, ms: event.ms, count: 1, text: event.text }];
+    }
+    if (event.kind === 'script') return new ScriptReader().read(event.text);
+    if (event.commands) {
+      // Each command has its own quoting, variables and control flow. Only
+      // the elapsed time is shared, through LongPause.total below.
+      return event.commands.flatMap(text => new ShellReader().read(text, {}, event.tool));
+    }
+    return new ShellReader().read(event.text, {}, event.tool, event);
   }
 
   sort(event, signs) {
@@ -39,6 +47,7 @@ export class Belt {
     const total = longPause.total(facts);
 
     const result = { kind: event.kind, signs, bin: 'pass', items: [] };
+    if (!event.explain && facts.length && facts.every(item => item.background)) result.background = true;
     const unknown = new UnknownBin();
     for (const item of facts) {
       const stations = event.kind === 'poll' ? poll : item.shell ? shell : script;

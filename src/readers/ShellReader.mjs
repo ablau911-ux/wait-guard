@@ -286,11 +286,20 @@ export class ShellReader {
     this.remaining = config.maxExpansionChars;
   }
 
-  read(source, context = {}, tool) {
-    context = { ...context, powershell: tool === config.powerShellTool,
+  read(source, context = {}, tool, { powershell, argv, interpreter } = {}) {
+    context = { count: 1, loop: false, ...context, powershell: powershell ?? tool === config.powerShellTool,
       ampersand: !tool || config.backgroundTools.includes(tool) };
     try {
-      this.scan(source, { count: 1, loop: false, ...context }, 0);
+      if (interpreter) {
+        this.inline(source, { ...context, text: source, shell: true }, interpreter);
+        this.data = true;
+      } else if (argv) {
+        // Already split by the caller. Keep -c and -Command bodies intact
+        // until command() hands them to the appropriate nested shell.
+        this.command(argv, argv.map(word => /[\s;&|()'"]/.test(word)), [], context, 0);
+      } else {
+        this.scan(source, context, 0);
+      }
     } catch {
       this.unread(source, context);
     }

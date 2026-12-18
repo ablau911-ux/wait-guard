@@ -16,8 +16,8 @@ async function run() {
   const { Net } = await import('./src/Net.mjs');
   const event = new HookEvent(raw, process.argv.includes('--explain'));
   const { kind } = event;
-  const signs = kind === 'poll' ? [event.tool] :
-    kind === 'script' || kind === 'shell' ? new Net().catch(event.text, kind === 'shell') : [];
+  const signs = kind === 'poll' || kind === 'pause' ? [event.tool] :
+    event.text ? new Net().catch(event.text, kind === 'shell') : [];
   let result = { kind, signs, bin: 'pass', items: [] };
   if (signs.length) {
     const { Belt } = await import('./src/Belt.mjs');
@@ -32,7 +32,15 @@ async function run() {
       permissionDecisionReason: STOP + ' [station: ' + station + '] ' + reason,
     } };
   }
-  ScriptLog.append(event);
+  try {
+    ScriptLog.append(event);
+  } catch {
+    // Script history and timing are independent best-effort writes.
+  }
+  if (raw.tool_use_id != null) {
+    const { Clock } = await import('./src/Clock.mjs');
+    return new Clock().record(event, result);
+  }
 }
 
 try {
