@@ -128,8 +128,8 @@ What `ScriptReader` must resolve so the stations can compare: number forms (`6e4
 
 - **block**: the round 5 deny JSON; the reason ends with `[station: <Name>] <short reason>`.
 - **pass**: nothing is printed.
-- **pass with a note** (unknown bin): one JSON line is appended to `<state dir>/unknown.jsonl`: time, tool, signs, the first 300 characters of the item. Whether a note can also reach the agent through the hook's answer without blocking is measured first (section 9, step 1); if it cannot, the list alone is the note.
-- `node wait-guard.mjs --explain` prints `{kind, signs, items:[{text, station, bin}], bin}` for the event on stdin and nothing else. Tests use it to check which station answered.
+- **pass with a note** (unknown bin, bin name `note`): nothing is printed; one JSON line is appended to `<state dir>/unknown.jsonl`: `{at, tool, signs, text}` with the first 300 characters of the item. In round 6 the list is the whole note; telling the agent as well is left for a later round, after it is measured that a hook answer can carry a note without blocking.
+- `node wait-guard.mjs --explain` prints one JSON object for the event on stdin and nothing else: `{kind, signs: [...], bin: "pass"|"block"|"note", items: [{station, bin, text}]}`. A call the net does not catch gives `signs: []` and `items: []`. `--explain` never changes state: it appends no start, no end, uses up no `PollAfterEnd`, writes no unknown line. `stations.test.mjs` reads it to check which station answered.
 
 Contract kept from round 5: exit 0 always; valid JSON or nothing on stdout; nothing on stderr; fail open on its own errors; never delete or rewrite a file; state is append-only; input over 1 MB passes.
 
@@ -158,8 +158,8 @@ Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-gua
 
 ## 9. Steps
 
-1. Measure (coordinator): does a note in a PreToolUse answer reach the agent without blocking; do hooks fire for a tool called from inside a script; the input shape of `ctx_execute` and `ctx_batch_execute`.
-2. Tests of section 8 written and seen red (coordinator).
+1. Tests of section 8 written and seen red (coordinator). Done 2026-12-18 16:00 IST: `stations.test.mjs` 86 of 88 red on round 5; the break files 166 red.
+2. Measure for round 7 (coordinator, beside the build): do hooks fire for a tool called from inside a script; the input shape of `ctx_execute` and `ctx_batch_execute`; can a hook answer carry a note without blocking.
 3. Build on branch `round-6-net-and-sorter` (builder: Codex `gpt-6.3-astra`, xhigh; product code only).
 4. Run all tests (coordinator). A failure goes back to the builder with the failing case, once; a second failing round means this plan is wrong and is fixed first.
 5. Review by a different agent (read-only), then by the coordinator.
@@ -175,3 +175,4 @@ Run from the repository with `WAIT_GUARD_HOOK` set to the repository's `wait-gua
 ## Work log
 
 - 2026-12-18 15:50 IST: plan written from the attack results and the owner's design.
+- 2026-12-18 16:00 IST: `stations.test.mjs` written (88 checks) and seen red on round 5 (86 red; the 2 green ones check that nothing is printed or written). Decisions D1, D2 and D4 are on the owner's board as questions 239 to 241; the build starts on the plan's choices.

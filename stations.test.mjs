@@ -1,0 +1,196 @@
+// stations.test.mjs: known answers per station for round 6 (run: node stations.test.mjs). Written before the build, 2026-12-18 16:00 IST.
+// Each case names the station that must answer and the bin it must give, read through "node wait-guard.mjs --explain".
+// --explain prints one JSON object and nothing else: {kind, signs: [...], bin: 'pass'|'block'|'note', items: [{station, bin, text}]}.
+// A call that the net does not catch gives signs [] and items []. --explain never changes state.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const HOOK = process.env.WAIT_GUARD_HOOK || join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
+const B = String.fromCharCode(96), D = '$' + '{';
+const T0 = 1800000000000;
+const newDir = () => mkdtempSync(join(tmpdir(), 'wg-stations-'));
+const shared = newDir();
+let seq = 0;
+const explain = (event, at = T0, dir = shared) => {
+  const r = spawnSync(process.execPath, [HOOK, '--explain'], { input: JSON.stringify(event), encoding: 'utf8', timeout: 15000, env: { ...process.env, WAIT_GUARD_STATE_DIR: dir, WAIT_GUARD_NOW: String(at) } });
+  try { const j = JSON.parse(r.stdout); return { ...j, code: r.status, err: r.stderr }; } catch { return { bin: 'no-json', items: [], signs: null, code: r.status, err: r.stderr, raw: String(r.stdout).slice(0, 120) }; }
+};
+const plain = (event, at = T0, dir = shared) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(event), encoding: 'utf8', timeout: 15000, env: { ...process.env, WAIT_GUARD_STATE_DIR: dir, WAIT_GUARD_NOW: String(at) } });
+const sh = (command, tool = 'Bash', extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: tool, session_id: 's' + (++seq), tool_input: { command, ...extra } });
+const ps = command => sh(command, 'PowerShell');
+const js = (code, sid, id) => ({ hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 's' + (++seq), tool_input: { code }, ...(id ? { tool_use_id: id } : {}) });
+const end = (sid, id) => ({ hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: { code: 'log(1)' }, tool_response: { result: 'ok' } });
+const poll = sid => ({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {} });
+const tpl = cmd => '$' + B + cmd + B;
+
+let failed = 0, passed = 0;
+const fail = (name, text) => { failed++; console.log('FAIL  ' + name + ' :: ' + text); };
+// The bin of the call must be the given bin, and (when a station is named) some item must carry that station; for block and note that item must carry the bin too.
+function check(name, event, bin, station, at, dir) {
+  const r = explain(event, at, dir);
+  const item = station ? (r.items || []).find(i => i.station === station) : null;
+  if (r.bin !== bin) return fail(name, 'bin ' + r.bin + ', want ' + bin + (r.raw !== undefined ? ' (no explain output: ' + r.raw + ')' : ' by ' + (r.items || []).map(i => i.station + ':' + i.bin).join(',')));
+  if (station && !item) return fail(name, 'no item of station ' + station + '; got ' + (r.items || []).map(i => i.station).join(','));
+  if (station && bin !== 'pass' && item.bin !== bin) return fail(name, station + ' gave ' + item.bin + ', want ' + bin);
+  if (r.code !== 0 || r.err) return fail(name, 'exit ' + r.code + ' stderr ' + JSON.stringify(r.err));
+  passed++;
+}
+function uncaught(name, event) {
+  const r = explain(event);
+  if (r.bin !== 'pass' || !Array.isArray(r.signs) || r.signs.length || (r.items || []).length) return fail(name, 'want no sign and no item; got bin ' + r.bin + ' signs ' + JSON.stringify(r.signs));
+  passed++;
+}
+
+// ---- the net: no sign, no work
+uncaught('net: git status', sh('git status'));
+uncaught('net: npm test', sh('npm test'));
+uncaught('net: plain script', js('const x = 1 + 1; log(x)'));
+uncaught('net: a file read', sh('cat notes.txt', 'mcp__serena__execute_shell_command'));
+
+// ---- shell belt
+check('BackgroundJob: flag', sh('sleep 300', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+check('BackgroundJob: trailing ampersand', sh('sleep 60 &'), 'pass', 'BackgroundJob');
+check('BackgroundJob: subshell', sh('(sleep 120; touch /tmp/ready) &'), 'pass', 'BackgroundJob');
+check('BackgroundJob: bash c with redirect', sh("bash -c 'sleep 300; touch /tmp/ready' > /dev/null 2>&1 &"), 'pass', 'BackgroundJob');
+check('BackgroundJob: Start-Job', ps('Start-Job { Start-Sleep 120; "done" }'), 'pass', 'BackgroundJob');
+
+check('MentionOnly: echo', sh("echo 'sleep 60'"), 'pass', 'MentionOnly');
+check('MentionOnly: commit message', sh('git commit -m "Block sleep 60 and tail -f calls"'), 'pass', 'MentionOnly');
+check('MentionOnly: commit message from a here-document', sh("git commit -m \"$(cat <<'EOF'\nBlock \"while true; do sleep 60; done\" polls\n\nMore text.\nEOF\n)\""), 'pass', 'MentionOnly');
+check('MentionOnly: grep for the words', sh('grep -rn "tail -f" docs/'), 'pass', 'MentionOnly');
+check('MentionOnly: a file called sleep.txt', sh('cat notes/sleep.txt'), 'pass', 'MentionOnly');
+
+check('EndlessFollow: tail -f', sh('tail -f app.log'), 'block', 'EndlessFollow');
+check('EndlessFollow: Get-Content -Wait', ps('Get-Content app.log -Wait'), 'block', 'EndlessFollow');
+check('EndlessFollow: docker logs -f', sh('docker logs -f web'), 'block', 'EndlessFollow');
+check('EndlessFollow: gh run watch', sh('gh run watch 12345'), 'block', 'EndlessFollow');
+check('EndlessFollow: behind stdbuf', sh('stdbuf -oL tail -f app.log'), 'block', 'EndlessFollow');
+check('EndlessFollow: ping -t', sh('ping -t 10.0.0.1'), 'block', 'EndlessFollow');
+
+check('BusyLoop: until with a colon body', sh('until [ -f done.txt ]; do :; done'), 'block', 'BusyLoop');
+
+check('PauseInLoop: while curl', sh('while ! curl -sf http://localhost:3000/health; do sleep 2; done'), 'block', 'PauseInLoop');
+check('PauseInLoop: brace range, 30 times 2 s', sh('for i in {1..30}; do curl -s localhost:3000 && break; sleep 2; done'), 'block', 'PauseInLoop');
+check('PauseInLoop: brace variable in the header', sh('while ! curl -sf http://localhost:' + D + 'PORT}/health; do sleep 2; done'), 'block', 'PauseInLoop');
+check('PauseInLoop: PowerShell do until', ps('do { Start-Sleep 2 } until (Test-Path done.txt)'), 'block', 'PauseInLoop');
+check('PauseInLoop: PowerShell ForEach-Object, 30 times 1 s', ps('1..30 | ForEach-Object { Start-Sleep 1 }'), 'block', 'PauseInLoop');
+
+check('PauseOfUnknownLength: variable with no value', sh('sleep $N'), 'block', 'PauseOfUnknownLength');
+check('PauseOfUnknownLength: PowerShell variable', ps('Start-Sleep -Seconds $wait'), 'block', 'PauseOfUnknownLength');
+
+check('LongPause: sleep 45', sh('sleep 45'), 'block', 'LongPause');
+check('LongPause: two sleeps of 20 s', sh('sleep 20; sleep 20'), 'block', 'LongPause');
+check('LongPause: PowerShell two sleeps of 25 s', ps('Start-Sleep 25; Start-Sleep 25'), 'block', 'LongPause');
+check('LongPause: behind env', sh('env FOO=1 sleep 60'), 'block', 'LongPause');
+check('LongPause: behind rtk bypass', sh('rtk bypass sleep 60'), 'block', 'LongPause');
+check('LongPause: python inline', sh('python -c "import time; time.sleep(60)"'), 'block', 'LongPause');
+check('LongPause: powershell -c with a flag before it', sh('powershell -NoProfile -c "Start-Sleep 60"'), 'block', 'LongPause');
+check('LongPause: a variable with a value', sh('N=60; sleep $N'), 'block', 'LongPause');
+check('LongPause: arithmetic', sh('sleep $((30+30))'), 'block', 'LongPause');
+check('LongPause: timeout /t 60', ps('timeout /t 60 > nul'), 'block', 'LongPause');
+check('LongPause: ping -n 60', sh('ping -n 60 10.0.0.1 > nul'), 'block', 'LongPause');
+check('LongPause: inside a command substitution', sh('OUT="$(sleep 60; echo done)"'), 'block', 'LongPause');
+
+check('ShortPause: sleep 2', sh('sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a counted loop, 3 times 1 s', sh('for i in 1 2 3; do sleep 1; done'), 'pass', 'ShortPause');
+check('ShortPause: pauses around real work, 10 s in all', sh('sleep 5; make test; sleep 5'), 'pass', 'ShortPause');
+check('ShortPause: a deadline of 10 s on a long sleep', sh('timeout 10 sleep 60'), 'pass', 'ShortPause');
+
+// ---- script belt
+check('MentionOnly: a file whose text sleeps', js("await write('a.js', 'await sleep(60000)')"), 'pass', 'MentionOnly');
+check('MentionOnly: a string that mentions setInterval', js('const s = "setInterval(check, 10000)"; log(s)'), 'pass', 'MentionOnly');
+check('MentionOnly: after a regex with a quote', js("const t = x.replace(/\"/g, ''); log('sleep(60000)')"), 'pass', 'MentionOnly');
+check('MentionOnly: a comment', js('// sleep(60000) would be wrong here\nlog(1)'), 'pass', 'MentionOnly');
+
+check('TimerAsLimit: race with real work', js('const r = await Promise.race([build(), sleep(60000)]); log(r)'), 'pass', 'TimerAsLimit');
+
+check('LongInterval: 10 s', js('setInterval(check, 10000)'), 'block', 'LongInterval');
+check('LongInterval: 1e4', js('setInterval(check, 1e4)'), 'block', 'LongInterval');
+
+check('BusyLoop: while on the clock', js('const end = Date.now() + 60000; while (Date.now() < end) {}'), 'block', 'BusyLoop');
+
+check('PauseInLoop: while not up', js('let up = false; while (!up) { up = await check(); await sleep(8000); }'), 'block', 'PauseInLoop');
+check('PauseInLoop: 20 times 8 s', js('for (let i = 0; i < 20; i++) { if (await check()) break; await sleep(8000); }'), 'block', 'PauseInLoop');
+check('PauseInLoop: through a delay helper', js('const delay = ms => new Promise(r => setTimeout(r, ms)); while (!done()) { await delay(2000); }'), 'block', 'PauseInLoop');
+check('PauseInLoop: a shell sleep in a script loop', js('while (true) { const r = await ' + tpl('curl -s localhost:3000') + '; await ' + tpl('sleep 5') + '; }'), 'block', 'PauseInLoop');
+
+check('PauseOfUnknownLength: a name with no value', js('await sleep(ms)'), 'block', 'PauseOfUnknownLength');
+check('PauseOfUnknownLength: shell sleep with an interpolated length', js('await ' + tpl('sleep ' + D + 'secs}')), 'block', 'PauseOfUnknownLength');
+
+check('LongPause: sleep 45 s', js('await sleep(45000)'), 'block', 'LongPause');
+check('LongPause: 6e4', js('await sleep(6e4)'), 'block', 'LongPause');
+check('LongPause: two pauses of 20 s around work', js('await sleep(20000); await work(); await sleep(20000)'), 'block', 'LongPause');
+check('LongPause: a delay helper called with 60 s', js('const delay = ms => new Promise(r => setTimeout(r, ms)); await delay(60000)'), 'block', 'LongPause');
+check('LongPause: an alias of sleep', js('const s = sleep; await s(60000)'), 'block', 'LongPause');
+check('LongPause: a shell sleep in a script', js('await ' + tpl('sleep 60')), 'block', 'LongPause');
+check('LongPause: tools.Bash in a script', js("await tools.Bash({command: 'sleep 120'})"), 'block', 'LongPause');
+check('LongPause: after a regex with a quote', js("const t = x.replace(/\"/g, '');\nawait sleep(60000)"), 'block', 'LongPause');
+
+check('ShortPause: 1.5 s', js('await sleep(1500)'), 'pass', 'ShortPause');
+check('ShortPause: 1e3', js('await sleep(1e3)'), 'pass', 'ShortPause');
+check('ShortPause: a named constant', js('const SHORT = 500; await sleep(SHORT)'), 'pass', 'ShortPause');
+check('ShortPause: 4 key presses, 0.5 s apart', js("for (let i = 0; i < 4; i++) { await key('Tab'); await sleep(500); }"), 'pass', 'ShortPause');
+check('ShortPause: a wrapper named like the method it calls', js("async function goto(url) { await page.goto(url); await sleep(1000); }\nawait goto('http://localhost:3000')"), 'pass', 'ShortPause');
+check('ShortPause: a shell sleep with a short timeout before nothrow', js('await ' + tpl('sleep 60') + '.timeout(3000).nothrow()'), 'pass', 'ShortPause');
+check('ShortPause: a retry of 3 tries, 1.5 s apart', js('for (let k = 0; k < 3; k++) { try { await call(); break; } catch (e) { await sleep(1500); } }'), 'pass', 'ShortPause');
+
+// ---- unknown bin: passes, and is written to the list
+{
+  const dir = newDir();
+  check('UnknownBin: a foreground watch tool', sh('npx tsc --watch'), 'note', null, T0, dir);
+  const list = join(dir, 'unknown.jsonl');
+  if (existsSync(list)) fail('UnknownBin: explain writes nothing', 'unknown.jsonl exists after --explain');
+  else passed++;
+  const r = plain(sh('npx tsc --watch'), T0, dir);
+  if (r.status === 0 && !r.stdout.trim() && !r.stderr.trim()) passed++; else fail('UnknownBin: the plain call prints nothing', 'stdout ' + JSON.stringify(r.stdout.slice(0, 80)));
+  const lines = existsSync(list) ? readFileSync(list, 'utf8').split('\n').filter(Boolean) : [];
+  let ok = false; try { ok = lines.length === 1 && JSON.parse(lines[0]).tool === 'Bash'; } catch { ok = false; }
+  if (ok) passed++; else fail('UnknownBin: one line in unknown.jsonl after the plain call', 'got ' + lines.length + ' lines');
+}
+
+// ---- poll belt (each case in its own state folder)
+{
+  const dir = newDir();
+  check('PollWithNothingRunning: a fresh caller', poll('p1'), 'block', 'PollWithNothingRunning', T0, dir);
+}
+{
+  const dir = newDir();
+  plain(js('await build()', 'p2', 'a'), T0, dir);
+  check('PollWithRunningScript: 10 s after the start', poll('p2'), 'pass', 'PollWithRunningScript', T0 + 10000, dir);
+  check('PollWithRunningScript: another caller gets nothing from it', poll('p2-other'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p3', 'a'), T0, dir);
+  plain(end('p3', 'a'), T0 + 5000, dir);
+  check('PollAfterEnd: the first Poll after a script ended', poll('p3'), 'pass', 'PollAfterEnd', T0 + 10000, dir);
+  check('PollAfterEnd: explain did not use it up', poll('p3'), 'pass', 'PollAfterEnd', T0 + 10000, dir);
+  const first = plain(poll('p3'), T0 + 10000, dir);
+  if (!first.stdout.trim()) passed++; else fail('PollAfterEnd: the real first Poll passes', first.stdout.slice(0, 80));
+  check('PollAfterEnd: the second Poll for the same end', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 12000, dir);
+  const second = plain(poll('p3'), T0 + 12000, dir);
+  if (second.stdout.includes('"deny"') && second.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('PollAfterEnd: the real second Poll is denied and names its station', second.stdout.slice(0, 120));
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p4', 'a'), T0, dir);
+  plain(end('p4', 'a'), T0 + 5000, dir);
+  check('PollAfterEnd: 61 s after the end is too late', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 66000, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p5', 'a'), T0 + 3600000, dir);
+  plain(end('p5', 'a'), T0 + 3601000, dir);
+  check('Poll: a start and an end from the future are ignored', poll('p5'), 'block', 'PollWithNothingRunning', T0, dir);
+}
+
+// ---- the plain answer names the station
+{
+  const r = plain(sh('sleep 45'));
+  if (r.status === 0 && r.stdout.includes('"deny"') && r.stdout.includes('[station: LongPause]')) passed++; else fail('deny reason names the station', r.stdout.slice(0, 160));
+}
+
+console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' passed');
+process.exit(failed ? 1 : 0);
