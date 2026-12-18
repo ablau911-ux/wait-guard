@@ -21,11 +21,10 @@
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "signs": [
     "sleep", "Start-Sleep", "Thread.Sleep", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "Test-Connection",
-    "setTimeout", "setInterval", "Atomics.wait", "waitForTimeout",
+    "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
     "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
   ],
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
-  "wordSigns": { "wait": "\\bwait" },
   "shapes": {
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
     "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+"
@@ -45,6 +44,7 @@
     "commandFlags": { "cmd": "^//?c$", "powershell": "^-(?:c|command)$", "posix": "^-[a-z]*c[a-z]*$" },
     "sequence": "\\bseq\\s+(\\d+)(?:\\s+(\\d+))?(?:\\s+(\\d+))?",
     "execArgs": { "find": ["-exec", "-execdir", "-ok", "-okdir"], "docker": ["exec"], "kubectl": ["exec"], "podman": ["exec"] },
+    "watchPattern": "^(?:--watch(?:=.*)?|watch(?::.+)?)$",
     "followPattern": "^--follow=|^-[a-z]*f[a-z]*$",
     "contentWait": "-wait",
     "logs": "logs",

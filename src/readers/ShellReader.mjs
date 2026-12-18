@@ -1,9 +1,19 @@
 import { config } from '../HookEvent.mjs';
+import { EndlessFollow } from '../stations/EndlessFollow.mjs';
 import { Net } from '../Net.mjs';
 import { NumberReader } from './NumberReader.mjs';
 
 const { shell, waitMs } = config;
 const net = new Net();
+const watchPattern = new RegExp(shell.watchPattern);
+
+// Piped text and executable arguments can contain a whole command line.
+function hasPause(text) {
+  for (const [word] of text.matchAll(/[^\s;&|()'"\x60]+/g)) {
+    if (shell.pauses.includes(executable(word))) return true;
+  }
+  return false;
+}
 const threadSleep = new RegExp(shell.threadSleep, 'i');
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const longestHead = Math.max(...shell.loop.map(name => name.length), ...shell.pauses.map(name => name.length));
@@ -272,13 +282,14 @@ export class ShellReader {
         if (i < until) this.items[i].background = true;
       }
     }
-    if (!this.items.length && !this.placed) {
-      this.items.push({ type: this.data ? 'mention' : 'unknown', shell: true, text: source, ...context });
+    if (!this.items.length && this.data) {
+      this.items.push({ type: 'mention', shell: true, text: source, ...context });
     }
     return this.items;
   }
 
   unread(source, context) {
+    if (!net.catch(source, true).length) return;
     this.items.push({ ...context, text: source.slice(0, config.previewChars), shell: true, type: 'unknown' });
   }
 
@@ -378,9 +389,7 @@ export class ShellReader {
   assign(name, value, quoted) {
     this.constants.set(name, value);
     this.numbers.set(name, Number(value));
-    if (value.includes('$(') || !net.catch(value).length) return;
-    if (quoted) this.data = true;
-    else this.items.push({ type: 'unknown', shell: true, text: value });
+    if (quoted && !value.includes('$(')) this.data ||= net.catch(value).length > 0;
   }
 
   duration(value, unit = 's') {
@@ -436,7 +445,6 @@ export class ShellReader {
           i = start;
           break;
         }
-        this.placed = true;
         deadline = Math.min(deadline, value);
         i++;
       }
@@ -465,16 +473,17 @@ export class ShellReader {
         // Text can pass through other filters before reaching a shell.
         // Consume the prefix once even if there are several shell stages.
         for (let j = pipe.start; j < before; j++) {
-          if (this.items[j].type === 'mention') this.items[j].type = 'unknown';
+          const item = this.items[j];
+          if (item.type === 'mention' && hasPause(item.text)) item.type = 'unknown';
         }
         pipe.start = before;
       }
-      if (!script && net.catch(text).length) this.unread(text, context);
+      if (!script && hasPause(args.join(' '))) this.unread(text, context);
       this.scan(script, { ...context, powershell }, depth + 1);
     } else if (Object.hasOwn(shell.interpreters, interpreter) && args.includes(shell.interpreters[interpreter])) {
       const flag = args.indexOf(shell.interpreters[interpreter]);
       this.inline(args[flag + 1], fact);
-      if (quotes[i + flag + 1]) this.data = true;
+      if (quotes[i + flag + 1]) this.data ||= net.catch(args[flag + 1]).length > 0;
     } else if (threadSleep.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
@@ -485,18 +494,25 @@ export class ShellReader {
         for (const arg of args.slice(1)) ms += this.duration(arg);
       }
       this.items.push({ ...fact, type: 'pause', ms });
-    } else if (shell.probe.includes(name)) {
+    } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
-      const index = lower.findIndex(arg => shell.countFlags.includes(arg));
-      const ms = index >= 0 ? this.duration(lower[index + 1]) : 0;
-      this.items.push({ ...fact, name, args: lower, type: 'pause', ms });
-    } else if (net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
-      const lower = args.map(arg => arg.toLowerCase());
-      const runsArgs = Object.hasOwn(shell.execArgs, name) && lower.some(arg => shell.execArgs[name].includes(arg));
-      const mention = !runsArgs && (shell.data.includes(name) ||
-        (quotes.length && !net.catch(name).length &&
-          !net.catch(args.filter((_, index) => !quotes[i + index]).join(' ')).length));
-      this.items.push({ ...fact, name, args: lower, type: mention ? 'mention' : 'command' });
+      if (EndlessFollow.matches(name, lower)) {
+        this.items.push({ ...fact, type: 'follow', name });
+      } else if (shell.probe.includes(name)) {
+        const index = lower.findIndex(arg => shell.countFlags.includes(arg));
+        const ms = index >= 0 ? this.duration(lower[index + 1]) : 0;
+        this.items.push({ ...fact, type: 'pause', ms });
+      } else if (!shell.followTools.includes(name) && !shell.readContent.includes(name)) {
+        const exec = Object.hasOwn(shell.execArgs, name) ? lower.findIndex(arg => shell.execArgs[name].includes(arg)) : -1;
+        const bare = lower.filter((_, index) => !quotes[i + index]);
+        if (shell.data.includes(name) || (exec < 0 && quotes.length &&
+            !net.catch(name).length && !net.catch(bare.join(' ')).length)) {
+          this.items.push({ ...fact, type: 'mention' });
+        } else if (bare.some(arg => shell.pauses.includes(arg) || watchPattern.test(arg)) ||
+            (exec >= 0 && hasPause(args.slice(exec + 1).join(' ')))) {
+          this.items.push({ ...fact, type: 'unknown' });
+        }
+      }
     }
     if (!posix && !powershell && name !== shell.cmd) {
       for (const doc of docs) {
@@ -510,10 +526,9 @@ export class ShellReader {
   cap(start, deadline, context) {
     for (let i = start; i < this.items.length; i++) {
       const item = this.items[i];
-      if (item.background || item.type === 'mention') continue;
+      if (item.background || item.type === 'mention' || item.type === 'unknown') continue;
       const elapsed = item.ms * item.count / context.count;
       const duration = Number.isFinite(elapsed) ? elapsed : deadline;
-      item.capped = true;
       item.type = 'pause';
       item.count = context.count;
       item.loop = context.loop;

@@ -5,7 +5,8 @@ import { ShellReader } from './ShellReader.mjs';
 
 const js = config.script;
 const net = new Net();
-const signWords = new Set(config.signs.map(word => word.toLowerCase()));
+const shortestSign = Math.min(...config.signs.map(word => word.length));
+const mentionsSign = text => text.length >= shortestSign && net.catch(text).length > 0;
 const tick = '\x60';
 const identifier = /^[a-z_$][\w$]*$/i;
 
@@ -38,7 +39,7 @@ function tokenize(source) {
         if (source[i] === '\\') i++;
         else if (source[i] === tick || (source[i] === '$' && source[i + 1] === '{')) break;
       }
-      data = true;
+      data ||= mentionsSign(source.slice(scan.lastIndex, i));
       if (i >= source.length) break;
       word = source[i] === tick ? tick : '$' + '{';
       start = i;
@@ -54,14 +55,14 @@ function tokenize(source) {
         continue;
       }
       if (word.startsWith('//') || word.startsWith('/*')) {
-        data = true;
+        data ||= mentionsSign(word);
         continue;
       }
       const regex = word === '/' && (!words.length || js.regexBefore.includes(words.at(-1)));
       if (regex || word === '"' || word === "'") {
-        data = true;
         scan.lastIndex = literalEnd(source, start, regex);
         word = source.slice(start, scan.lastIndex);
+        data ||= mentionsSign(word);
       } else if (word === tick) raw = true;
     }
     const index = words.length;
@@ -105,21 +106,33 @@ export class ScriptReader {
     this.numeric = new Map();
     this.numericStrings = new Map();
     this.trailing = new Set();
+    this.unreadEnds = [];
+    this.shellRead = false;
     try {
       this.collect();
       this.walk(0, this.words.length, { count: 1, loop: false, values: this.constants });
     } catch {
       this.unread(0);
     }
-    if (!this.items.length) {
-      const live = this.words.some(word => signWords.has(word.toLowerCase()));
-      this.items.push({ type: this.data && !live ? 'mention' : 'unknown', text: source });
+    // Merge overlapping unread ranges before scanning. Many invocations
+    // can exhaust the budget at the same helper or inside nested helpers.
+    for (let i = 0; i < this.unreadEnds.length; i++) {
+      let end = this.unreadEnds[i];
+      if (!end) continue;
+      const start = i;
+      while (i + 1 < end) end = Math.max(end, this.unreadEnds[++i] ?? 0);
+      if (net.catch(source.slice(this.offsets[start], this.offsets[end])).length) {
+        this.items.push({ type: 'unknown', text: this.text(start, end) });
+      }
+    }
+    if (!this.items.length && !this.shellRead && this.data) {
+      this.items.push({ type: 'mention', text: source });
     }
     return this.items;
   }
 
-  unread(start) {
-    this.items.push({ type: 'unknown', text: this.text(start, this.words.length) });
+  unread(start, end = this.words.length) {
+    this.unreadEnds[start] = Math.max(this.unreadEnds[start] ?? 0, end);
   }
 
   // Charge only expansions and revisits. A bad expression or helper must
@@ -136,7 +149,7 @@ export class ScriptReader {
     const cached = this.arguments.get(open);
     if (cached) {
       if (this.spend(cached.length)) return cached;
-      this.unread(open);
+      this.unread(open, this.pairs[open] + 1);
       return [];
     }
     const parts = [];
@@ -179,14 +192,14 @@ export class ScriptReader {
     // expansion budget must not hide a later literal pause.
     const direct = end === start + 1 && !this.active.size;
     if (depth > config.maxDepth || (!direct && !this.spend(this.offsets[end] - this.offsets[start]))) {
-      this.unread(start);
+      this.unread(start, end);
       return NaN;
     }
     let result;
     try {
       result = this.numericValue(range, values, depth);
     } catch {
-      this.unread(start);
+      this.unread(start, end);
       return NaN;
     }
     this.numeric.set(start, { end, values, result });
@@ -237,7 +250,7 @@ export class ScriptReader {
     if (a + 1 === b && values.has(w[a])) return values.get(w[a]);
     if (b <= a) return NaN;
     if (!this.spend(b - a)) {
-      this.unread(a);
+      this.unread(a, b);
       return NaN;
     }
     if (w[a] === tick && pairs[a] === b - 1) {
@@ -257,7 +270,7 @@ export class ScriptReader {
         let part;
         if (end === i + 1 && /^['"]/.test(w[i])) {
           if (!this.spend(w[i].length)) {
-            this.unread(i);
+            this.unread(i, end);
             return NaN;
           }
           part = w[i].slice(1, -1).replace(/\\(["'\\nrt])/g, (_, ch) =>
@@ -265,7 +278,7 @@ export class ScriptReader {
         } else if (end === i + 1 && values.has(w[i])) {
           part = values.get(w[i]);
           if (typeof part === 'string' && !this.spend(part.length)) {
-            this.unread(i);
+            this.unread(i, end);
             return NaN;
           }
         } else {
@@ -560,13 +573,13 @@ export class ScriptReader {
       fn.recursive = true;
       return;
     }
-    if (this.active.size >= config.maxDepth || !this.spend(fn.parameters.length)) return this.unread(fn.start);
+    if (this.active.size >= config.maxDepth || !this.spend(fn.parameters.length)) return this.unread(fn.start, fn.end);
     const params = new Map();
     const outer = context.values;
     for (const [index, [a, b]] of fn.parameters.entries()) {
       const fallback = this.words[a + 1] === '=' ? [a + 2, b] : undefined;
       const value = this.value(args[index] ?? fallback, outer);
-      if (typeof value === 'string' && !this.spend(value.length)) return this.unread(fn.start);
+      if (typeof value === 'string' && !this.spend(value.length)) return this.unread(fn.start, fn.end);
       params.set(this.words[a], value);
     }
     // Cache facts for identical arguments and execution modes. Keep caller
@@ -582,7 +595,7 @@ export class ScriptReader {
     // Different parameter values need fresh evaluation. Bound source
     // characters as well as tokens (one token may be a large string).
     const chars = this.offsets[fn.end] - this.offsets[fn.start];
-    if (this.helperSteps <= 0 || chars > this.helperChars) return this.unread(fn.start);
+    if (this.helperSteps <= 0 || chars > this.helperChars) return this.unread(fn.start, fn.end);
     this.helperChars -= chars;
     const group = { callers: [context.branch] };
     fn.cache.set(key, group);
@@ -622,19 +635,10 @@ export class ScriptReader {
       this.invoke(this.functions.get(name), this.parts(open), { ...context, awaited: this.isAwaited(i, context) });
       return;
     }
-    if (!Object.hasOwn(js.pauseArgs, name) || (js.atomic.includes(name) && w[i - 2] !== js.atomics)) {
-      // A sign used as a callee is executable text, even when its semantics
-      // are unknown. Chained shell deadlines are handled by snippet().
-      if (name && signWords.has(name.toLowerCase()) && !(name === js.timeout && w[i - 1] === '.')) {
-        this.items.push({ type: 'unknown', text: this.text(i, pairs[open] + 1) });
-      }
-      return;
-    }
+    if (!Object.hasOwn(js.pauseArgs, name) || (js.atomic.includes(name) && w[i - 2] !== js.atomics)) return;
     if (name === js.timer && !context.promise && !context.limit) return;
-    const before = this.items.length;
     const range = this.parts(open)[js.pauseArgs[name] + offset];
     const duration = !range && name === js.timer ? 0 : this.number(range, context.values);
-    if (this.items.length !== before) return; // Already recorded as unread.
     const type = name === js.interval ? 'interval' : 'pause';
     const { count, loop, limit, branch } = context;
     this.items.push({ type, count, loop, limit, branch, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
@@ -660,7 +664,8 @@ export class ScriptReader {
       command = this.value(arg, context.values);
     }
     if (typeof command !== 'string') return;
-    if (!this.spend(command.length)) return this.unread(i);
+    if (!this.spend(command.length)) return this.unread(i, end + 1);
+    this.shellRead = true;
     if (!net.catch(command, true).length) return;
     let deadline = Infinity;
     for (let j = end + 1; w[j] === '.' && pairs[j + 2] > j; j = pairs[j + 2] + 1) {
@@ -684,7 +689,7 @@ export class ScriptReader {
     const scopes = [];
     const groups = new Map();
     for (let i = start; i < end; i++) {
-      if (this.active.size && --this.helperSteps < 0) return this.unread(i);
+      if (this.active.size && --this.helperSteps < 0) return this.unread(i, end);
       while (scopes.length && scopes.at(-1).end <= i) context = scopes.pop().parent;
       const member = this.members.get(i);
       if (member) {
