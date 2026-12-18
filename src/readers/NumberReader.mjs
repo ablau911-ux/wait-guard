@@ -3,21 +3,27 @@ import { config } from '../HookEvent.mjs';
 // Only numeric syntax is accepted. Unknown names and incomplete expressions yield NaN.
 export class NumberReader {
   static parse(expression, constants = new Map()) {
-    const tokens = expression.match(/0[xob][\da-f_]+n?|(?:[\d_]+\.?[\d_]*|\.[\d_]+)(?:e[+-]?[\d_]+)?n?|[\w$]+|<<|>>|\S/gi);
+    const tokens = expression.match(/0[xob][\da-f_]+n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?[\d_]+)?n?|[\w$]+|<<|>>|\S/gi);
     if (!tokens) return NaN;
-    const reader = new NumberReader(tokens, constants);
-    const result = reader.sum();
-    return reader.index === tokens.length ? result : NaN;
+    return NumberReader.read(tokens, constants, 0, tokens.length);
   }
 
-  constructor(tokens, constants) {
+  // Script tokens already have boundaries. Parse the range in place.
+  static read(tokens, constants, start, end) {
+    const reader = new NumberReader(tokens, constants, start, end);
+    const result = reader.sum();
+    return reader.index === end ? result : NaN;
+  }
+
+  constructor(tokens, constants, start, end) {
     this.tokens = tokens;
     this.constants = constants;
-    this.index = 0;
+    this.index = start;
+    this.end = end;
   }
 
   take(symbol) {
-    if (this.tokens[this.index] !== symbol) return false;
+    if (this.index >= this.end || this.tokens[this.index] !== symbol) return false;
     this.index++;
     return true;
   }
@@ -25,7 +31,7 @@ export class NumberReader {
   sum(depth = 0) {
     if (depth > config.maxDepth) throw new RangeError('expression nesting');
     let n = this.product(depth);
-    while (this.index < this.tokens.length) {
+    while (this.index < this.end) {
       if (this.take('+')) n += this.product(depth);
       else if (this.take('-')) n -= this.product(depth);
       else if (this.take('<<')) n <<= this.product(depth);
@@ -37,7 +43,7 @@ export class NumberReader {
 
   product(depth) {
     let n = this.factor(depth);
-    while (this.index < this.tokens.length) {
+    while (this.index < this.end) {
       if (this.take('*')) n *= this.factor(depth);
       else if (this.take('/')) n /= this.factor(depth);
       else if (this.take('%')) n %= this.factor(depth);
@@ -52,6 +58,7 @@ export class NumberReader {
       const n = this.sum(depth + 1);
       return this.take(')') ? sign * n : NaN;
     }
+    if (this.index >= this.end) return NaN;
     const token = this.tokens[this.index++];
     if (!token) return NaN;
     if (this.constants.has(token)) return sign * this.constants.get(token);

@@ -23,26 +23,12 @@ export class HookEvent {
 
   kindOf(hook) {
     if (hook === 'PreToolUse') {
-      if (this.tool === 'Poll') return 'poll';
-      if (this.tool === 'REPL') return 'script';
+      if (this.tool === config.pollTool) return 'poll';
+      if (this.tool === config.scriptTool) return 'script';
       if (config.shellTools.includes(this.tool)) return 'shell';
     }
-    if (this.tool === 'REPL' && config.endEvents.includes(hook)) return 'script-end';
+    if (this.tool === config.scriptTool && config.endEvents.includes(hook)) return 'script-end';
     return 'other';
-  }
-
-  // Persist accepted script events even on a net miss. This keeps the reader
-  // for the caller's history off the path of an ordinary script start.
-  appendRecord() {
-    const kind = config.records[this.kind];
-    if (!kind || this.explain) return;
-    const path = this.logPath();
-    if (!path) return;
-    const record = [kind, JsonId.encode(this.raw.tool_use_id), this.now];
-    mkdirSync(this.dir, { recursive: true });
-    // One O_APPEND write, including the separator, even for a large id.
-    // A torn previous record cannot swallow the new one.
-    appendFileSync(path, Buffer.from('\n' + JSON.stringify(record)));
   }
 
   logPath() {
@@ -60,5 +46,29 @@ export class HookEvent {
       // An unserialisable caller supplies no evidence for a Poll.
       return '';
     }
+  }
+}
+
+// Keep the record codec beside HookEvent so an accepted script with no
+// signs can append a start without loading the poll reader or the belt.
+export class ScriptLog {
+  static append(event) {
+    const kind = config.records[event.kind];
+    if (!kind || event.explain) return;
+    const path = event.logPath();
+    if (!path) return;
+    const record = [kind, JsonId.encode(event.raw.tool_use_id), event.now];
+    mkdirSync(event.dir, { recursive: true });
+    // One append with a leading separator survives a torn previous record.
+    appendFileSync(path, Buffer.from('\n' + JSON.stringify(record)));
+  }
+
+  static decode(line) {
+    const row = JSON.parse(line);
+    if (!Array.isArray(row) || row.length !== config.recordFields) return;
+    const [kind, id, at] = row;
+    if (typeof id !== 'string' || !Number.isFinite(at)) return;
+    if (kind === config.records.script) return { start: true, id, at };
+    if (kind === config.records['script-end']) return { start: false, id, at };
   }
 }

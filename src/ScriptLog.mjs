@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { config } from './HookEvent.mjs';
+import { ScriptLog } from './HookEvent.mjs';
 
-export class ScriptLog {
+export class ScriptHistory {
   constructor(event) {
     this.path = event.logPath();
   }
@@ -25,18 +25,17 @@ export class ScriptLog {
       if (!line) continue;
       let row;
       try {
-        row = JSON.parse(line);
+        row = ScriptLog.decode(line);
       } catch {
         continue;
       }
-      if (!Array.isArray(row) || row.length !== config.recordFields) continue;
-      const [kind, id, at] = row;
-      if (typeof id !== 'string' || !Number.isFinite(at)) continue;
-      if (kind === config.records.script) {
+      if (!row) continue;
+      const { start, id, at } = row;
+      if (start) {
         // Keep the youngest open start per id, even after a clock change.
         state.open.set(id, Math.max(state.open.get(id) ?? -Infinity, at));
         state.lastStart = at;
-      } else if (kind === config.records['script-end']) {
+      } else {
         state.open.delete(id);
       }
     }

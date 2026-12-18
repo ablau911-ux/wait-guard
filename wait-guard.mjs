@@ -12,12 +12,12 @@ async function run() {
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) input += chunk;
   const raw = JSON.parse(input);
-  const { HookEvent } = await import('./src/HookEvent.mjs');
+  const { HookEvent, ScriptLog } = await import('./src/HookEvent.mjs');
   const { Net } = await import('./src/Net.mjs');
   const event = new HookEvent(raw, process.argv.includes('--explain'));
   const { kind } = event;
   const signs = kind === 'poll' ? [event.tool] :
-    kind === 'script' || kind === 'shell' ? new Net().catch(event.text) : [];
+    kind === 'script' || kind === 'shell' ? new Net().catch(event.text, kind === 'shell') : [];
   let result = { kind, signs, bin: 'pass', items: [] };
   if (signs.length) {
     const { Belt } = await import('./src/Belt.mjs');
@@ -32,7 +32,7 @@ async function run() {
       permissionDecisionReason: STOP + ' [station: ' + station + '] ' + reason,
     } };
   }
-  event.appendRecord();
+  ScriptLog.append(event);
 }
 
 try {
