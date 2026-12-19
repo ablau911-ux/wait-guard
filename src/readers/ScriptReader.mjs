@@ -90,8 +90,10 @@ function tokenize(source) {
 }
 
 export class ScriptReader {
-  read(source) {
+  read(source, { processTimers = false } = {}) {
     Object.assign(this, tokenize(source));
+    this.processTimers = processTimers;
+    this.timerGroups = new Map();
     this.items = [];
     this.constants = new Map();
     this.aliases = new Map();
@@ -680,12 +682,24 @@ export class ScriptReader {
       return;
     }
     if (!Object.hasOwn(js.pauseArgs, name) || (js.atomic.includes(name) && w[i - 2] !== js.atomics)) return;
-    if (name === js.timer && !context.promise && !context.limit) return;
+    const processTimer = name === js.timer && !context.promise && !context.limit;
+    if (processTimer && !this.processTimers) return;
+    // An unreferenced timer does not keep a Node subprocess alive.
+    if (processTimer && w[pairs[open] + 1] === '.' && w[pairs[open] + 2] === 'unref' &&
+        w[pairs[open] + 3] === '(' && pairs[pairs[open] + 3] === pairs[open] + 4) return;
     const range = this.parts(open)[js.pauseArgs[name] + offset];
     const duration = !range && name === js.timer ? 0 : this.number(range, context.values);
     const type = name === js.interval ? 'interval' : 'pause';
-    const { count, loop, limit, branch } = context;
+    let { count, loop, limit, branch } = context;
+    if (processTimer) {
+      // Sibling callbacks are scheduled together; nested callbacks start
+      // after their enclosing timer, using that timer's branch as parent.
+      if (!this.timerGroups.has(branch)) this.timerGroups.set(branch, { parent: branch });
+      branch = { group: this.timerGroups.get(branch) };
+      if (Number.isFinite(count)) count = count === 0 ? 0 : 1;
+    }
     this.items.push({ type, count, loop, limit, branch, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
+    if (processTimer) return { end: pairs[open], branch, count };
   }
 
   snippet(i, context) {
@@ -769,7 +783,7 @@ export class ScriptReader {
       else if (word === 'Promise') scope = this.promise(i, context);
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
       else if (word === '$' || word === js.tools) this.snippet(i, context);
-      else if (word === '(') this.pause(i, context);
+      else if (word === '(') scope = this.pause(i, context);
       if (scope?.skip) {
         i = scope.end;
       } else if (scope?.end > i) {

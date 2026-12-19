@@ -33,7 +33,11 @@ export class Belt {
       const type = event.ms === undefined ? 'unknown' : 'pause';
       return [{ type, ms: event.ms, count: 1, text: event.text }];
     }
-    if (event.kind === 'script') return new ScriptReader().read(event.text);
+    if (event.kind === 'script') {
+      // Process-backed script tools wait for referenced Node timers at exit.
+      // The persistent REPL returns without waiting for those callbacks.
+      return new ScriptReader().read(event.text, { processTimers: event.tool !== config.scriptTool });
+    }
     if (event.commands) {
       // Each command has its own quoting, variables and control flow. Only
       // the elapsed time is shared, through LongPause.total below.
