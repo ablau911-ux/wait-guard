@@ -17,9 +17,10 @@ Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PL
 
 ## Current verification, 2026-12-19
 
-- `node stations.test.mjs`: **267/267 passed**, including fractional-bound loop regressions.
+- `node stations.test.mjs`: **291/291 passed**, including fractional-bound loop regressions.
 - `node wait-guard.test.mjs`: **130/130 passed**. Corrected stale expectations: nine 2-second pauses total 18 seconds and pass; an invalid decimal sleep suffix fails immediately and passes; unknown durations remain denied.
 - `node poll-edge-cases.test.mjs`: **28 cases passed (98 hook calls)**.
+- The full adversarial runners remain red: two stale expectations in contract-and-fuzz and four in script-evasion. See [the bugfix report](reports/bugfix-gitea-2026-12-19.md) for per-issue outcomes and blockers.
 - Direct synthetic calls to both the source and installed Codex adapter returned a `LongPause` denial for a 45-second foreground pause. The command text was not executed.
 - Codex hooks were registered and enabled locally. The work board records a fresh-session live denial on 2026-12-19 at 04:54 UTC; this bugfix session has not independently repeated that host check.
 
