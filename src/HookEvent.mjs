@@ -102,11 +102,13 @@ export class ScriptLog {
     if (event.explain) return;
     const trackedTool = typeof event.tool === 'string' &&
       config.pollSources.some(prefix => event.tool.startsWith(prefix));
-    if (event.tool !== config.scriptTool && !trackedTool) return;
+    const collected = event.tool === config.pollTool && event.hook === 'PostToolUse';
+    if (event.tool !== config.scriptTool && !trackedTool && !collected) return;
     const phase = event.hook === 'PreToolUse' ? 'start' :
       config.endEvents.includes(event.hook) ? 'end' : undefined;
     if (!phase) return;
-    const kind = config.records[trackedTool ? 'tool-' + phase : phase === 'start' ? 'script' : 'script-end'];
+    const kind = collected ? config.records['poll-end'] :
+      config.records[trackedTool ? 'tool-' + phase : phase === 'start' ? 'script' : 'script-end'];
     const path = event.logPath();
     if (!path) return;
     const record = [kind, JsonId.encode(event.raw.tool_use_id), event.now];
@@ -120,6 +122,7 @@ export class ScriptLog {
     if (!Array.isArray(row) || row.length !== config.recordFields) return;
     const [kind, id, at] = row;
     if (typeof id !== 'string' || !Number.isFinite(at)) return;
+    if (kind === config.records['poll-end']) return { collect: true, id, at };
     if (kind === config.records.script) return { start: true, id, at };
     if (kind === config.records['script-end']) return { start: false, id, at };
     if (kind === config.records['tool-start']) return { start: true, id, at, tool: true };

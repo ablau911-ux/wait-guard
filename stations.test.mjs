@@ -313,7 +313,8 @@ quiet('clock: a negative run time writes nothing', post('Bash', { command: 'npm 
 quiet('clock: a run time of null writes nothing', post('Bash', { command: 'npm test' }, null));
 quiet('clock: a background job is not timed', post('Bash', { command: 'npm run dev', run_in_background: true }, 95000));
 quiet('clock: a door background job is not timed', post(CTX, { language: 'shell', code: 'npm run dev', background: true }, 95000));
-quiet('clock: Poll is not timed', post('Poll', {}, 60000));
+{ const r = timed(post('Poll', {}, 60000));
+  expect('clock: Poll writes collection evidence but is not timed', clean(r.po) && r.said.trim() === '' && r.lines.length === 0 && r.files.length === 1 && r.files[0].endsWith('.log') && JSON.parse(readFileSync(join(r.dir, r.files[0]), 'utf8').trim())[0] === 'COLLECT', r.files.join()); }
 quiet('clock: a tool the guard does not check is not timed', post('Read', { file_path: 'x' }, 95000));
 { const r = timed(post(CTX, { language: 'shell', code: 'npm test' }, 40000)); expect('clock: a door call is timed', r.lines.length === 1 && r.lines[0].tool === CTX && r.lines[0].ms === 40000 && String(r.lines[0].text).startsWith('npm test'), JSON.stringify(r.lines)); }
 { const r = timed(post(BW, { operation: 'for_condition', wait: { condition: 'load_state', load_state: { state: 'load' } } }, 45000)); expect('clock: a browser wait with no limit that ran 45 s gets the message', /45 s/.test(r.said) && r.lines.length === 1 && r.lines[0].noted === true, r.said.slice(0, 120) + JSON.stringify(r.lines)); }

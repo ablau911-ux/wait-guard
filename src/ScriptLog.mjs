@@ -7,7 +7,9 @@ export class ScriptHistory {
   }
 
   read() {
-    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity };
+    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
+    const settled = [];
+    let lastCollect = -Infinity;
     if (!this.path) return state;
     let log;
     try {
@@ -30,7 +32,12 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at, tool } = row;
+      const { start, id, at, tool, collect } = row;
+      if (collect) {
+        lastCollect = Math.max(lastCollect, at);
+        continue;
+      }
+      if (!start && !tool && state.open.has(id)) settled.push({ start: state.open.get(id), at });
       // Only a completion paired to an accepted start can open a delivery window.
       if (tool && !start && state.open.has(id)) {
         state.lastToolEnd = Math.max(state.lastToolEnd, at);
@@ -42,6 +49,10 @@ export class ScriptHistory {
       } else {
         state.open.delete(id);
       }
+    }
+    // Compare event times, not append order: end hooks can finish out of order.
+    for (const { start, at } of settled) {
+      if (start <= lastCollect && lastCollect < at) state.undelivered = Math.max(state.undelivered, at);
     }
     return state;
   }

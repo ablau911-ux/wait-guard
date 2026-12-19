@@ -14,6 +14,19 @@ const source = (tool, id, hook_event_name = 'PreToolUse', extra = {}) =>
   ({ hook_event_name, tool_name: tool, session_id: 'edge', tool_use_id: id, tool_input: {}, ...extra });
 const poll = (extra = {}) => source('Poll', 'poll', 'PreToolUse', extra);
 const cases = [
+  // Issue #49: an early Poll must not consume a result that settles afterward.
+  ...[undefined, null, {}, 'events', { eventCount: 0 }].map(response => ['undelivered result after early Poll (' + JSON.stringify(response) + ')', [
+    [source('REPL', 'a'), 0, 'allow'],
+    [source('Poll', 'early', 'PostToolUse', { tool_response: response }), 1000, 'allow'],
+    [source('REPL', 'a', 'PostToolUse'), 5000, 'allow'],
+    [poll(), 10000, 'allow'],
+    [source('Poll', 'delivered', 'PostToolUse', { tool_response: response }), 11000, 'allow'],
+    [poll(), 12000, 'deny'],
+  ]]),
+  ['uncollected result at ten minute boundary', [[source('REPL', 'a'), 0, 'allow'], [source('Poll', 'early', 'PostToolUse'), 1000, 'allow'], [source('REPL', 'a', 'PostToolUse'), 5000, 'allow'], [poll(), 605000, 'allow'], [poll(), 605001, 'deny']]],
+  ['duplicate script end cannot reopen collected result', [[source('REPL', 'a'), 0, 'allow'], [source('Poll', 'early', 'PostToolUse'), 1000, 'allow'], [source('REPL', 'a', 'PostToolUse'), 5000, 'allow'], [poll(), 10000, 'allow'], [source('Poll', 'delivered', 'PostToolUse'), 11000, 'allow'], [source('REPL', 'a', 'PostToolUse'), 12000, 'allow'], [poll(), 13000, 'deny']]],
+  ['late early-Poll hook preserves uncollected result', [[source('REPL', 'a'), 0, 'allow'], [source('REPL', 'a', 'PostToolUse'), 5000, 'allow'], [source('Poll', 'early', 'PostToolUse'), 1000, 'allow'], [poll(), 10000, 'allow']]],
+  ['late script-end hook cannot undo later collection', [[source('REPL', 'a'), 0, 'allow'], [source('Poll', 'delivered', 'PostToolUse'), 6000, 'allow'], [source('REPL', 'a', 'PostToolUse'), 5000, 'allow'], [poll(), 10000, 'deny']]],
   ['fresh caller', [[poll(), 0, 'deny']]],
   ['Serena in flight', [[source('mcp__serena__find_symbol', 'a'), 0, 'allow'], [poll(), 5000, 'allow']]],
   ['Gitea result delivery', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [source('mcp__gitea__get_issue', 'a', 'PostToolUse'), 10000, 'allow'], [poll(), 10100, 'allow'], [poll(), 13100, 'deny']]],
