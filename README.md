@@ -17,11 +17,11 @@ Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PL
 
 ## Current verification, 2026-12-19
 
-- `node stations.test.mjs`: **257/257 passed**, including fractional-bound loop regressions.
-- `node wait-guard.test.mjs`: **130/130 passed**. Corrected stale expectations: nine 2-second pauses total 18 seconds and pass; an unmeasurable sleep argument is denied.
-- `node poll-edge-cases.test.mjs`: **19 cases passed (48 hook calls)**.
+- `node stations.test.mjs`: **267/267 passed**, including fractional-bound loop regressions.
+- `node wait-guard.test.mjs`: **130/130 passed**. Corrected stale expectations: nine 2-second pauses total 18 seconds and pass; an invalid decimal sleep suffix fails immediately and passes; unknown durations remain denied.
+- `node poll-edge-cases.test.mjs`: **28 cases passed (98 hook calls)**.
 - Direct synthetic calls to both the source and installed Codex adapter returned a `LongPause` denial for a 45-second foreground pause. The command text was not executed.
-- On Adam's PC, Codex hooks were registered and the feature was enabled. A live Codex host denial was not measured in this review.
+- Codex hooks were registered and enabled locally. The work board records a fresh-session live denial on 2026-12-19 at 04:54 UTC; this bugfix session has not independently repeated that host check.
 
 See [Verification](docs/VERIFICATION.md) before relying on the guard. Do not treat passing tests, a configured hook, or a direct adapter response as proof of live enforcement.
 
