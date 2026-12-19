@@ -362,10 +362,12 @@ export class ScriptReader {
     if (w.some(word => js.race.includes(word) || js.clock.includes(word))) {
       this.timers = new Uint32Array(w.length + 1);
       this.clocks = new Uint32Array(w.length + 1);
+      this.awaits = new Uint32Array(w.length + 1);
       for (let i = 0; i < w.length; i++) {
         const timer = Object.hasOwn(js.pauseArgs, w[i]) || this.aliases.has(w[i]) || this.functions.get(w[i])?.timer;
         this.timers[i + 1] = this.timers[i] + Number(!!timer);
         this.clocks[i + 1] = this.clocks[i] + Number(js.clock.includes(w[i]));
+        this.awaits[i + 1] = this.awaits[i] + Number(w[i] === 'await');
       }
     }
   }
@@ -523,16 +525,123 @@ export class ScriptReader {
     }
     const empty = braced ? end === body + 2 || (end === body + 3 && w[body + 1] === ';') : body === end;
     const first = braced ? body + 1 : body;
-    let clock = js.clock.includes(w[first]) && w[first + 1] === '.' && w[first + 2] === 'now' &&
-      w[first + 3] === '(' && pairs[first + 3] === first + 4 &&
-      first + 5 + Number(w[first + 5] === ';') === end - Number(braced);
+    let clock = this.clockRead(first) && first + 5 + Number(w[first + 5] === ';') === end - Number(braced);
     if (w[body + 1] === 'if' && w[body + 2] === '(') {
       const condition = body + 2;
       clock = w[pairs[condition] + 1] === 'break' && this.clocks &&
         this.clocks[pairs[condition]] > this.clocks[condition];
     }
     if (spin && (empty || clock)) this.items.push({ type: 'busy', text: this.text(i, end) });
+    else this.clockWait(i, end, context);
     return { end, loop: true, count: times * context.count, commands };
+  }
+
+  // A read of the clock at token i: Date.now(), performance.now().
+  clockRead(i) {
+    const { words: w, pairs } = this;
+    return js.clock.includes(w[i]) && w[i + 1] === '.' && w[i + 2] === 'now' &&
+      w[i + 3] === '(' && pairs[i + 3] === i + 4;
+  }
+
+  // A loop that tests the clock and awaits nothing only spins until its
+  // deadline. Count it as a pause of the time left, so the pause stations
+  // decide: a long or unknown deadline blocks, a short one passes.
+  clockWait(i, end, context) {
+    const { words: w, pairs } = this;
+    if (!this.clocks) return;
+    let open = w[i + 1] === 'await' ? i + 2 : i + 1;
+    if (w[i] === 'do') {
+      open = (w[end] === ';' ? end + 1 : end) + 1;
+      if (w[open - 1] !== 'while') return;
+    }
+    if (w[open] !== '(' || !pairs[open]) return;
+    let a = open + 1, b = pairs[open];
+    if (w[i] === 'for') {
+      // Only the middle clause of for (start; test; step) is the test.
+      const semicolons = [];
+      for (let k = a; k < b; k++) {
+        if (pairs[k] > k) k = pairs[k];
+        else if (w[k] === ';') semicolons.push(k);
+      }
+      if (semicolons.length !== 2) return;
+      [a, b] = [semicolons[0] + 1, semicolons[1]];
+    }
+    if (this.clocks[b] === this.clocks[a]) return;
+    // Awaited work in the head, the body or the do-while tail is real work.
+    const last = Math.max(end, pairs[open] + 1);
+    if (this.awaits[last] > this.awaits[i]) return;
+    const { count, loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, ms: this.remaining(a, b, context.values), text: this.text(i, last) });
+  }
+
+  // Milliseconds the test [a, b) can hold a loop, or NaN when unreadable. It
+  // must compare a clock read with a deadline made of a clock read plus an
+  // offset, such as end = Date.now() + 60000 or Date.now() - start < 60000.
+  remaining(a, b, values) {
+    const { words: w, pairs } = this;
+    // AND can only shorten the wait. OR can outlast the clock.
+    const tests = [];
+    for (let k = a, begin = a; k <= b; k++) {
+      if (pairs[k] > k) k = pairs[k];
+      else if (w[k] === '|') return NaN;
+      else if (k === b || w[k] === '&') {
+        if (this.clocks[k] > this.clocks[begin]) tests.push([begin, k]);
+        begin = k + 1;
+      }
+    }
+    if (tests.length !== 1) return NaN;
+    const [from, to] = tests[0];
+    let compare = -1;
+    for (let k = from; k < to; k++) {
+      if (pairs[k] > k) k = pairs[k];
+      else if (/^[<>]=?$/.test(w[k])) {
+        if (compare >= 0) return NaN;
+        compare = k;
+      }
+    }
+    if (compare < 0) return NaN;
+    const [leftClocks, leftMs] = this.sum(from, compare, values);
+    const [rightClocks, rightMs] = this.sum(compare + 1, to, values);
+    // The loop runs while the smaller side is below the larger one.
+    const less = w[compare].startsWith('<');
+    const clocks = less ? rightClocks - leftClocks : leftClocks - rightClocks;
+    const ms = less ? rightMs - leftMs : leftMs - rightMs;
+    return clocks === 0 && Number.isFinite(ms) ? Math.max(0, ms) : NaN;
+  }
+
+  // A sum as [clock reads, milliseconds]. A name that holds a clock read
+  // stands for what it was set to, so a deadline and its start cancel out.
+  sum(a, b, values, depth = 0) {
+    const { words: w, pairs } = this;
+    let clocks = 0, ms = 0, sign = 1, start = a;
+    for (let i = a; i <= b; i++) {
+      if (pairs[i] > i) i = pairs[i];
+      if (i < b && w[i] !== '+' && w[i] !== '-') continue;
+      if (i > start) {
+        const [termClocks, termMs] = this.sumTerm(start, i, values, depth);
+        clocks += sign * termClocks;
+        ms += sign * termMs;
+      }
+      sign = w[i] === '-' ? -1 : 1;
+      start = i + 1;
+    }
+    return [clocks, ms];
+  }
+
+  sumTerm(a, b, values, depth) {
+    const { words: w, pairs } = this;
+    if (w[a] === '(' && pairs[a] === b - 1) return this.sum(a + 1, b - 1, values, depth);
+    if (b === a + 5 && this.clockRead(a)) return [1, 0];
+    const held = b === a + 1 && this.initializers.get(w[a]);
+    if (held && !values.has(w[a])) {
+      const [from, to] = held;
+      if (depth > config.maxDepth || !this.spend(this.offsets[to] - this.offsets[from])) {
+        this.unread(from, to);
+        return [0, NaN];
+      }
+      return this.sum(from, to, values, depth + 1);
+    }
+    return [0, this.number([a, b], values)];
   }
 
   isAwaited(i, context) {
