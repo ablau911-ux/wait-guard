@@ -545,8 +545,12 @@ export class ScriptReader {
     const w = this.words;
     if (w[i - 1] === 'new' && w[i + 1] === '(' && this.isAwaited(i - 1, context)) {
       const executor = this.functions.get(w[i + 2]);
-      if (executor) this.invoke(executor, [], { ...context, promise: true });
-      return { end: this.pairs[i + 1], promise: true };
+      const first = i + 2;
+      const params = w[first] === 'function' ? first + 1 : first;
+      const resolve = executor ? w[executor.parameters[0]?.[0]] : w[w[params] === '(' ? params + 1 : params];
+      const promise = { resolve };
+      if (executor) this.invoke(executor, [], { ...context, promise });
+      return { end: this.pairs[i + 1], promise };
     }
     if (w[i + 1] !== '.' || w[i + 3] !== '(') return;
     const end = this.pairs[i + 3];
@@ -699,7 +703,18 @@ export class ScriptReader {
       branch = { group: this.timerGroups.get(branch) };
       if (Number.isFinite(count)) count = count === 0 ? 0 : 1;
     }
-    this.items.push({ type, count, loop, limit, branch, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
+    // A callback that directly resolves the executor is a bounded timer.
+    let [a, b] = this.parts(open)[0] ?? [];
+    if (w[a] === 'async') a++;
+    if (w[a] === '(' && w[pairs[a] + 1] === '=>') a = pairs[a] + 2;
+    else if (w[a + 1] === '=>') a += 2;
+    if (w[a] === '{' && pairs[a] === b - 1) {
+      a++; b--;
+      if (w[b - 1] === ';') b--;
+    }
+    const resolves = context.promise?.resolve && w[a] === context.promise.resolve &&
+      (a + 1 === b || (w[a + 1] === '(' && pairs[a + 1] === b - 1));
+    this.items.push({ type, count, loop, limit, branch, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
     if (processTimer) return { end: pairs[open], branch, count };
   }
 

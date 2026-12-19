@@ -388,6 +388,14 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
+// Issue #23: an awaited interval is an unbounded foreground poll even below 5 s.
+check('awaited 1-second interval poll', js('await new Promise(r => { const t = setInterval(() => { if (ok()) { clearInterval(t); r(); } }, 1000); });'), 'block');
+check('awaited sub-second readiness poll', js('await new Promise(resolve => setInterval(() => { if (ready()) resolve(); }, 250));'), 'block');
+check('interval directly resolving promise is bounded', js('await new Promise(resolve => setInterval(resolve, 1000));'), 'pass', 'LongInterval');
+check('interval unconditionally resolving promise is bounded', js('await new Promise(resolve => setInterval(() => { resolve(); }, 1000));'), 'pass', 'LongInterval');
+check('standalone short interval keeps existing policy', js('setInterval(() => log(1), 1000);'), 'pass', 'LongInterval');
+check('interval beside real work in a race is a limit', js('await Promise.race([new Promise(r => setInterval(r, 1000)), work()]);'), 'pass', 'TimerAsLimit');
+
 // Issue #3: invalid literal suffixes fail immediately, but loops still spin.
 check('invalid decimal sleep suffix', sh('sleep 60xyz'), 'pass');
 check('invalid argument fails the entire multi-argument sleep', sh('sleep 5xyz 60'), 'pass');
