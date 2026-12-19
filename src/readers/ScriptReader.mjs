@@ -484,13 +484,25 @@ export class ScriptReader {
       spin = list === undefined && (lastSemi === undefined || lastSemi + 1 === close);
       const start = open + (js.declarations.includes(w[open + 1]) ? 2 : 1);
       const index = w[start];
-      if (lastSemi === start + 7 && w[start + 1] === '=' && w[start + 3] === ';' && w[start + 4] === index) {
+      // A boolean guard joined with && can only shorten the counted loop.
+      // Keep other expressions unknown: OR, calls and assignments may bypass
+      // the bound or change the counter while evaluating the condition.
+      let conditionEnd = start + 7;
+      while (conditionEnd < lastSemi && w[conditionEnd] === '&' && w[conditionEnd + 1] === '&') {
+        let guard = conditionEnd + 2;
+        while (w[guard] === '!') guard++;
+        if (!identifier.test(w[guard] ?? '')) break;
+        conditionEnd = guard + 1;
+      }
+      if (conditionEnd === lastSemi && w[start + 1] === '=' && w[start + 3] === ';' && w[start + 4] === index) {
         const resolve = token => this.asNumber(context.values.get(token) ?? token);
         const first = resolve(w[start + 2]), bound = resolve(w[start + 6]);
         const comparison = w[start + 5];
         const prefix = w[lastSemi + 2] === index;
         const operator = w[lastSemi + (prefix ? 1 : 2)];
-        const update = prefix || w[lastSemi + 1] === index;
+        const update = (prefix || w[lastSemi + 1] === index) &&
+          (/^(?:\+\+|--)$/.test(operator) ? close === lastSemi + 3 :
+            !prefix && close === lastSemi + 4);
         const step = close === lastSemi + 4 ? resolve(w[lastSemi + 3]) : 1;
         const up = comparison.startsWith('<');
         if (update && /^(?:<|>)=?$/.test(comparison) && /^(?:\+\+|--|\+=|-=)$/.test(operator) &&
