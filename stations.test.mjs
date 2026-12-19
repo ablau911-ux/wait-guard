@@ -388,6 +388,14 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
+// Issue #9 / D12: definitely bare, nonblocking pauses run side by side.
+check('forty bare 1-second pauses overlap', js('sleep(1000);'.repeat(40)), 'pass', 'ShortPause');
+check('bare pause overlaps awaited work', js('sleep(20000); await sleep(20000);'), 'pass', 'ShortPause');
+check('awaited pauses still add up', js('await sleep(1000);'.repeat(40)), 'block');
+check('bare longest pause still blocks', js('sleep(45000); sleep(1000);'), 'block');
+check('blocking Atomics pauses still add up', js('Atomics.wait(a, 0, 0, 1000);'.repeat(30)), 'block');
+check('awaited member pauses still add up', js('await page.waitForTimeout(20000);'.repeat(3)), 'block');
+
 // Issue #23: an awaited interval is an unbounded foreground poll even below 5 s.
 check('awaited 1-second interval poll', js('await new Promise(r => { const t = setInterval(() => { if (ok()) { clearInterval(t); r(); } }, 1000); });'), 'block');
 check('awaited sub-second readiness poll', js('await new Promise(resolve => setInterval(() => { if (ready()) resolve(); }, 250));'), 'block');

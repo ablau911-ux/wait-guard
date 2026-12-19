@@ -714,7 +714,11 @@ export class ScriptReader {
     }
     const resolves = context.promise?.resolve && w[a] === context.promise.resolve &&
       (a + 1 === b || (w[a + 1] === '(' && pairs[a + 1] === b - 1));
-    this.items.push({ type, count, loop, limit, branch, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
+    const unawaited = !loop && !context.promise && !this.isAwaited(i, context) &&
+      !js.atomic.includes(name) && !processTimer &&
+      (i === 0 || [';', '{', '}'].includes(w[i - 1])) &&
+      (pairs[open] + 1 === w.length || [';', '}'].includes(w[pairs[open] + 1]));
+    this.items.push({ type, count, loop, limit, branch, unawaited, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
     if (processTimer) return { end: pairs[open], branch, count };
   }
 

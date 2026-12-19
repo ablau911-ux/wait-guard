@@ -11,10 +11,12 @@ export class LongPause {
       return nodes.get(key);
     };
     const root = node(undefined);
+    let overlapping = 0;
     for (const item of facts) {
       if (item.type !== 'pause' || item.background || item.limit) continue;
       const elapsed = item.ms * item.count;
-      if (Number.isFinite(elapsed)) node(item.branch).total += elapsed;
+      if (item.unawaited) overlapping = Math.max(overlapping, Number.isFinite(elapsed) ? elapsed : 0);
+      else if (Number.isFinite(elapsed)) node(item.branch).total += elapsed;
     }
     // Map iteration visits the enclosing groups added during this pass.
     for (const [key, value] of nodes) {
@@ -34,7 +36,7 @@ export class LongPause {
         if (!--parent.pending) ready.push(parent);
       }
     }
-    return root.total;
+    return Math.max(root.total, overlapping);
   }
 
   check(item, total) {
