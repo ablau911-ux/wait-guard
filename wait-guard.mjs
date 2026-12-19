@@ -1,5 +1,6 @@
 // Never execute the command or script supplied to this hook.
 
+const codex = process.argv.includes('--codex');
 const STOP = "BLOCKED by wait-guard: active waiting burns tokens. " +
   "Background agents, builds and scripts wake you when they finish. " +
   "Write one short status line and end the turn. " +
@@ -23,19 +24,37 @@ async function run() {
   for await (const chunk of process.stdin) input += chunk;
   const raw = JSON.parse(input);
   const { config, HookEvent, ScriptLog } = await import('./src/HookEvent.mjs');
+  if (codex) {
+    if (raw.hook_event_name !== 'PreToolUse') return;
+    // Codex normalizes MCP server names and uses Bash for unified exec.
+    const name = raw.tool_name;
+    if (name === 'mcp__node_repl__js') raw.tool_name = config.scriptTool;
+    if (typeof name === 'string' && name.startsWith('mcp__context_mode__')) {
+      raw.tool_name = name.replace('mcp__context_mode__', 'mcp__context-mode__');
+    }
+  }
   const event = new HookEvent(raw, process.argv.includes('--explain'));
+  if (codex) {
+    event.privateInput = true;
+    if (event.tool === 'Bash' && process.argv.includes('--powershell')) event.powershell = true;
+  }
   if (event.hook === 'PreToolUse' || event.explain) {
     const result = await inspect(event);
     if (event.explain) return result;
     if (result.bin === 'block') {
       const { station, reason } = result.items.find(item => item.bin === 'block');
+      const message = codex
+        ? 'Wait-guard blocked active waiting. Use a completion event or the board listener.'
+        : STOP;
       return { hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: STOP + ' [station: ' + station + '] ' + reason,
+        permissionDecisionReason: message + ' [station: ' + station + '] ' + reason,
       } };
     }
   }
+  // Codex has no matching Poll delivery event. Keep its check stateless.
+  if (codex) return;
   try {
     ScriptLog.append(event);
   } catch {

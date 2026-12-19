@@ -28,6 +28,27 @@ It allows real work, short pauses, background commands, and text that only menti
 
 The harness tests the installed copy of the hook unless `WAIT_GUARD_HOOK` names another file; set it to this repository's `wait-guard.mjs` to test the copy here. The building plan for the next version is `PLAN-round6.md`.
 
+## Codex CLI
+
+Use a synchronous `PreToolUse` command in the user's `hooks.json`. Keep the entry point and its `src` directory together. Choose a stable absolute path and review the command in `/hooks`. The example assumes PowerShell for unified exec. Omit `--powershell` for a POSIX shell.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Bash|mcp__context[-_]mode__ctx_(execute|batch)|mcp__serena__execute_shell_command|mcp__synapse__shell|mcp__ide__executeCode|mcp__node_repl__js)$",
+      "hooks": [{
+        "type": "command",
+        "command": "node \"/absolute/path/to/wait-guard.mjs\" --codex --powershell",
+        "timeout": 5
+      }]
+    }]
+  }
+}
+```
+
+This mode uses the same readers and stations. It skips the Claude script log, slow list and input previews. It allows the normal collection of a running command's output. Codex does not send a second pre-hook for `write_stdin`. Use completion events for those operations. To disable this registration, select the wait-guard entry in `/hooks` and disable it.
+
 ## Install
 
 In `~/.claude/settings.json`, with the path of your copy:

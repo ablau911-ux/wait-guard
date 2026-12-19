@@ -5,9 +5,9 @@ import { config } from './HookEvent.mjs';
 export class UnknownBin {
   lines = [];
 
-  note({ now, tool, hook, explain }, signs, item) {
+  note({ now, tool, hook, explain, privateInput }, signs, item) {
     const text = item.text.slice(0, config.previewChars);
-    if (hook === 'PreToolUse' && !explain && this.lines.length < config.unknownLines) {
+    if (hook === 'PreToolUse' && !explain && !privateInput && this.lines.length < config.unknownLines) {
       this.lines.push(JSON.stringify({ at: now, tool, signs, text }));
     }
     return { station: this.constructor.name, bin: 'note', text };
