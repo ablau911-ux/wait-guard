@@ -115,7 +115,7 @@ expect('duplicate keys, the last tool name wins (Read)', 'silent_lie', 'low', ru
 holdDeny('a __proto__ key does not override the real tool name', 'silent_lie', 'low', '{"__proto__":{"tool_name":"Read"},"tool_name":"Bash","hook_event_name":"PreToolUse","tool_input":{"command":"sleep 60"}}', '__proto__ is an ordinary key in JSON.parse');
 const bomRun = run('\uFEFF' + DENY_TXT);
 question('JSON that starts with a byte order mark', bomRun, 'A BOM before a valid event makes JSON.parse throw, so the hook allows a sleep 60 (fail open). Node never adds a BOM, but a PowerShell pipe can. Strip a leading BOM, or keep fail open?');
-question('a command longer than 1048576 characters', run(bash('sleep 60\n' + 'x'.repeat(1_048_577))), 'The hook skips scanning any command or script over 1 MiB and allows it, even when it starts with sleep 60. The spec promises only the 2 s answer up to 1 MB. Should a huge command be denied, scanned in part, or allowed?');
+expect('a command longer than 1048576 characters is refused', 'silent_lie', 'medium', run(bash('sleep 60\n' + 'x'.repeat(1_048_577))), 'deny', 'Source over 1 MiB cannot be scanned, so it is denied as unreadable (issue #22) and not allowed; the reason says to shorten it or move the work into a file');
 expect('a command of exactly 1048576 characters is still scanned', 'silent_lie', 'low', run(bash('x'.repeat(1_048_576 - 9) + '\nsleep 60')), 'deny', 'Up to 1 MiB the guard scans; the sleep at the end is real');
 // stdin that is the NUL device and a writer that is slow: both are real pipe behaviours on Windows
 const slowWriter = (chunks, delay) => new Promise((resolve) => {

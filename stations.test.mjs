@@ -435,6 +435,61 @@ for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sle
   if (r.status === 0 && decision === want) passed++; else fail('BOM event: ' + command, decision + ', want ' + want);
 }
 
+// Issue #22: source over the size limit cannot be read, so the hook refuses it instead of letting it through.
+// A call of exactly the limit, or one under it, is read as before. A background run is never read and stays allowed.
+const SOURCE_LIMIT = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'src', 'config.json'), 'utf8')).maxSourceChars;
+const sleepAtStart = size => 'sleep 60\n' + 'x'.repeat(size - 9);   // exactly size characters
+const sleepAtEnd = size => 'x'.repeat(size - 9) + '\nsleep 60';     // exactly size characters
+const replSleepAtStart = size => 'await sleep(60000);\n//' + 'x'.repeat(size - 22);
+const codexPlain = event => spawnSync(process.execPath, [HOOK, '--codex'], { input: JSON.stringify(event), encoding: 'utf8', timeout: 15000, env: { ...process.env, WAIT_GUARD_STATE_DIR: shared, WAIT_GUARD_NOW: String(T0) } });
+// A call that is read: the bin is the wanted one and the OversizedSource station took no part.
+function scanned(name, event, bin) {
+  const r = explain(event);
+  if (r.bin !== bin || (r.items || []).some(i => i.station === 'OversizedSource')) return fail(name, 'bin ' + r.bin + ', want ' + bin + ' read normally; got ' + (r.items || []).map(i => i.station + ':' + i.bin).join(','));
+  if (r.code !== 0 || r.err) return fail(name, 'exit ' + r.code + ' stderr ' + JSON.stringify(r.err));
+  passed++;
+}
+check('OversizedSource: a command one character over the limit that starts with sleep 60', sh(sleepAtStart(SOURCE_LIMIT + 1)), 'block', 'OversizedSource');
+check('OversizedSource: a harmless command over the limit', sh('echo ' + 'x'.repeat(SOURCE_LIMIT)), 'block', 'OversizedSource');
+check('OversizedSource: a PowerShell command over the limit', ps(sleepAtStart(SOURCE_LIMIT + 1)), 'block', 'OversizedSource');
+check('OversizedSource: a command of the Serena shell tool over the limit', sh(sleepAtStart(SOURCE_LIMIT + 1), 'mcp__serena__execute_shell_command'), 'block', 'OversizedSource');
+check('OversizedSource: REPL code over the limit', js('log(1);\n//' + 'x'.repeat(SOURCE_LIMIT)), 'block', 'OversizedSource');
+check('OversizedSource: REPL code that starts with a long sleep, over the limit', js(replSleepAtStart(SOURCE_LIMIT + 1)), 'block', 'OversizedSource');
+check('OversizedSource: ctx_execute code over the limit', door(CTX, { language: 'shell', code: sleepAtStart(SOURCE_LIMIT + 1) }), 'block', 'OversizedSource');
+check('OversizedSource: ctx_batch commands over the limit together', door(CTXB, { commands: [sleepAtStart(SOURCE_LIMIT / 2 + 1), sleepAtStart(SOURCE_LIMIT / 2 + 1)] }), 'block', 'OversizedSource');
+scanned('at the limit: a sleep 60 after a long word is still read', sh(sleepAtEnd(SOURCE_LIMIT)), 'block');
+scanned('one under the limit: a sleep 60 after a long word is still read', sh(sleepAtEnd(SOURCE_LIMIT - 1)), 'block');
+scanned('at the limit: a harmless command is read and passes', sh('echo ' + 'x'.repeat(SOURCE_LIMIT - 5)), 'pass');
+scanned('one under the limit: a harmless command is read and passes', sh('echo ' + 'x'.repeat(SOURCE_LIMIT - 6)), 'pass');
+scanned('at the limit: REPL code with a long sleep is still read', js(replSleepAtStart(SOURCE_LIMIT)), 'block');
+scanned('at the limit: harmless REPL code is read and passes', js('log(1);\n//' + 'x'.repeat(SOURCE_LIMIT - 10)), 'pass');
+answer('the real answer for a command over the limit that starts with sleep 60 is deny, within 2 s', sh(sleepAtStart(SOURCE_LIMIT + 1)), 'deny', LIMIT);
+answer('the real answer for a harmless command over the limit is deny, within 2 s', sh('echo ' + 'x'.repeat(SOURCE_LIMIT)), 'deny', LIMIT);
+answer('the real answer for REPL code over the limit is deny, within 2 s', js(replSleepAtStart(SOURCE_LIMIT + 1)), 'deny', LIMIT);
+answer('a command of exactly the limit is still denied for its sleep, within 2 s', sh(sleepAtEnd(SOURCE_LIMIT)), 'deny', LIMIT);
+answer('a background command over the limit is never read and stays allowed', sh(sleepAtStart(SOURCE_LIMIT + 1), 'Bash', { run_in_background: true }), 'allow', LIMIT);
+{
+  const r = plain(sh(sleepAtStart(SOURCE_LIMIT + 1)));
+  let reason = '';
+  try { reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch { /* reported below */ }
+  if (r.status === 0 && !r.stderr && reason.includes('[station: OversizedSource]') && /shorten/i.test(reason) && /file/i.test(reason) && reason.length < 1000) passed++;
+  else fail('the deny reason names the station, says what to do and stays short', 'status ' + r.status + ', reason length ' + reason.length + ', ' + reason.slice(0, 160));
+}
+for (const [name, event] of [
+  ['a Bash command', sh(sleepAtStart(SOURCE_LIMIT + 1))],
+  ['a harmless Bash command', sh('echo ' + 'x'.repeat(SOURCE_LIMIT))],
+  ['REPL code from the Codex node tool', door('mcp__node_repl__js', { code: replSleepAtStart(SOURCE_LIMIT + 1) })],
+]) {
+  const r = codexPlain(event);
+  if (r.status === 0 && !r.stderr && /"deny"/.test(r.stdout) && r.stdout.includes('[station: OversizedSource]')) passed++;
+  else fail('Codex mode: ' + name + ' over the limit is denied', 'status ' + r.status + ', stderr ' + JSON.stringify(String(r.stderr).slice(0, 80)) + ', stdout ' + r.stdout.slice(0, 160));
+}
+{
+  const r = codexPlain(sh(sleepAtEnd(SOURCE_LIMIT)));
+  if (r.status === 0 && !r.stderr && /"deny"/.test(r.stdout) && !r.stdout.includes('OversizedSource')) passed++;
+  else fail('Codex mode: a command of exactly the limit is still read', 'status ' + r.status + ', stdout ' + r.stdout.slice(0, 160));
+}
+
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));

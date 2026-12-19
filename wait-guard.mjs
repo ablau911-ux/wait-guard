@@ -9,7 +9,7 @@ const STOP = "BLOCKED by wait-guard: active waiting burns tokens. " +
 async function inspect(event) {
   const { Net } = await import('./src/Net.mjs');
   const { kind } = event;
-  const signs = kind === 'poll' || kind === 'pause' ? [event.tool] :
+  const signs = kind === 'poll' || kind === 'pause' || event.oversize ? [event.tool] :
     event.text ? new Net().catch(event.text, kind === 'shell') : [];
   if (!signs.length) return { kind, signs, bin: 'pass', items: [] };
   const { Belt } = await import('./src/Belt.mjs');
