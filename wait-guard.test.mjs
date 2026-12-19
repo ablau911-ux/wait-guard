@@ -162,7 +162,7 @@ const sequences = [
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [
-  ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000, 'deny'],
+  ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
   ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
   ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],

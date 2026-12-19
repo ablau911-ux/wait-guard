@@ -576,6 +576,13 @@ export class ShellReader {
       if (name === shell.multiPause && flag < 0) {
         for (const arg of args.slice(1)) ms += this.duration(arg);
       }
+      // An invalid GNU sleep operand makes the whole command fail immediately.
+      // Keep numeric forms such as hex unknown rather than mistaking them for suffixes.
+      if (name === shell.multiPause && args.some(arg => {
+        const literal = /^(?:\d+(?:\.\d+)?|\.\d+)([a-z]+)$/i.exec(arg);
+        return literal && !/^0x[\da-f]+$/i.test(arg) &&
+          !Object.hasOwn(shell.units, literal[1].toLowerCase());
+      })) ms = 0;
       this.items.push({ ...fact, type: 'pause', ms });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
