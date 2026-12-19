@@ -1,96 +1,42 @@
-# wait-guard
+# Wait-guard
 
-A Claude Code hook that stops an agent from spending paid turns on waiting.
+A synchronous hook that stops coding agents from spending paid turns on **active waiting**: long foreground sleeps, polling loops, and endless follow commands. It classifies a proposed tool call before execution; it never runs that call. Ordinary work, short pauses, and real background jobs should pass. The hook exits successfully and fails open on its own errors.
 
-An agent that sleeps, polls a file in a loop, or calls `Poll` again and again while nothing runs pays for every empty turn. The hook reads each tool call before it runs and denies the ones that only wait. The agent is told to start the work in the background and end its turn; the result wakes it.
+The current checkout contains the round-7 classifier and a Codex adapter. It supports Claude Code hook events and Codex `PreToolUse` events. Host coverage depends on the registered matcher and the host's hook implementation.
 
-## What it denies
+## Start here
 
-- A foreground sleep of 30 seconds or more (shell or script).
-- Any sleep inside a loop (polling).
-- A sleep whose length cannot be read from the call.
-- `setInterval` of 5 seconds or more.
-- Follow commands that never end, such as `tail -f`.
-- `Poll` when no script of the same caller is running (allowed while one runs, and for 3 seconds after one starts).
+| Document | Contents |
+| --- | --- |
+| [Architecture](docs/ARCHITECTURE.md) | Decision path, modules, station order, state |
+| [Installation](docs/INSTALLATION.md) | Claude Code and Codex hook registration, rollout, rollback |
+| [Verification](docs/VERIFICATION.md) | Commands, observed test results, direct contract check |
+| [Measurements](docs/MEASUREMENTS.md) | Historical replay and usage evidence with limits |
 
-It allows real work, short pauses, background commands, and text that only mentions waiting. It always exits 0, answers in valid JSON, fails open on its own errors, and never deletes a file.
+Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PLAN-codex.md`, `CODEX-BEHAVIOUR.md`, and [the round-5 README](docs/README-round5.md). They record decisions and measurements from earlier revisions; use current code and verification results for current behavior. The detailed Codex behavior file contains local rollout identifiers. Keep the repository private unless the owner reviews that data for wider publication.
 
-## Files
+## Current verification, 2026-12-19
 
-| File | What it is |
-|---|---|
-| `wait-guard.mjs` | The hook (round 5). |
-| `wait-guard.test.mjs` | 117 known-answer cases. Run: `node wait-guard.test.mjs`. |
-| `break/harness.mjs` | Runs the hook with a private temp state folder. |
-| `break/*.break.test.mjs` | Attack tests. Each BREAK line is an input where the hook gives the wrong answer today. |
-| `break/replay-history.mjs` | Sends every real call from the last 48 hours of local transcripts through the hook and lists the denials. Reads only. |
-| `break/clock-stage.mjs` | Measures how long real calls took, to see what a check after the call would catch. Reads only. |
+- `node stations.test.mjs`: **254/254 passed**.
+- `node wait-guard.test.mjs`: **115/117 passed**. One loop wait was missed; one invalid oversized sleep argument was wrongly blocked. The full suite is **not green**.
+- Direct synthetic calls to both the source and installed Codex adapter returned a `LongPause` denial for a 45-second foreground pause. The command text was not executed.
+- On Adam's PC, Codex hooks were registered and the feature was enabled. A live Codex host denial was not measured in this review.
 
-The harness tests the installed copy of the hook unless `WAIT_GUARD_HOOK` names another file; set it to this repository's `wait-guard.mjs` to test the copy here. The building plan for the next version is `PLAN-round6.md`.
+See [Verification](docs/VERIFICATION.md) before relying on the guard. Do not treat passing tests, a configured hook, or a direct adapter response as proof of live enforcement.
 
-## Codex CLI
+## Quick direct check
 
-Use a synchronous `PreToolUse` command in the user's `hooks.json`. Keep the entry point and its `src` directory together. Choose a stable absolute path and review the command in `/hooks`. The example assumes PowerShell for unified exec. Omit `--powershell` for a POSIX shell.
+Run from this directory with Node.js. The JSON is synthetic input; `Start-Sleep` is **not** executed:
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [{
-      "matcher": "^(Bash|mcp__context[-_]mode__ctx_(execute|batch)|mcp__serena__execute_shell_command|mcp__synapse__shell|mcp__ide__executeCode|mcp__node_repl__js)$",
-      "hooks": [{
-        "type": "command",
-        "command": "node \"/absolute/path/to/wait-guard.mjs\" --codex --powershell",
-        "timeout": 5
-      }]
-    }]
-  }
-}
+```powershell
+$event = '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"Start-Sleep -Seconds 45"}}'
+$event | node ./wait-guard.mjs --codex --powershell
 ```
 
-This mode uses the same readers and stations. It skips the Claude script log, slow list and input previews. It allows the normal collection of a running command's output. Codex does not send a second pre-hook for `write_stdin`. Use completion events for those operations. To disable this registration, select the wait-guard entry in `/hooks` and disable it.
+Expected response: JSON with `hookSpecificOutput.permissionDecision` set to `deny` and station `LongPause`. The process exits with code zero. A pass writes nothing.
 
-## Install
+## Boundaries
 
-In `~/.claude/settings.json`, with the path of your copy:
+The default foreground pause threshold is 30 seconds. The interval threshold is 5 seconds. The hook does not parse every language or dynamically generated command. Unsupported shapes can pass. Codex does not issue a new pre-hook for `write_stdin` result collection, so repeated collection is outside this adapter's reach. The hook should guide agents toward completion events or a board listener; it does not replace application-level job orchestration.
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      { "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__execute_shell_command",
-        "hooks": [{ "type": "command", "command": "node /path/to/wait-guard.mjs" }] }
-    ],
-    "PostToolUse": [
-      { "matcher": "REPL", "hooks": [{ "type": "command", "command": "node /path/to/wait-guard.mjs" }] }
-    ],
-    "PostToolUseFailure": [
-      { "matcher": "REPL", "hooks": [{ "type": "command", "command": "node /path/to/wait-guard.mjs" }] }
-    ]
-  }
-}
-```
-
-The hook pairs the start and the end of each script by `tool_use_id`, in an append-only log per caller under the system temp folder.
-
-## State on 2026-12-18
-
-Round 5 is installed and its 117 cases pass. An attack round the same day ran four attackers against it:
-
-| Area | Attacks | Held | Breaks |
-|---|---|---|---|
-| Shell commands | 194 | 116 | 78 (69 waits pass, 9 wrong blocks) |
-| Scripts | 170 | 103 | 67 (49 waits pass, 18 wrong blocks) |
-| State and concurrency | 141 | 137 | 4 (all low) |
-| Contract and fuzz | 514 | 497 | 17 (16 waits pass, 1 clock case) |
-
-No attack made the hook crash, hang or answer slowly. A replay of 46,480 real calls denied 85 distinct calls, about 8 of them wrongly.
-
-## Next: round 6
-
-The hook today tries to catch and to judge in one step. Round 6 splits it in two:
-
-1. **A net.** One cheap step that only asks whether a call carries any sign of waiting. Most calls carry none and pass at once.
-2. **A sorting machine.** What the net caught passes fixed stations in a fixed order. Each station knows one kind of call (background job, text that only mentions waiting, long sleep, sleep in a loop, sleep of unknown length, endless follow, `Poll` with nothing running) and gives the same answer every time.
-3. **An unknown bin.** A catch that no station knows passes with a note and is written to a list. That list says which station to build next.
-
-Every station has its own known-answer test list, and every denial names the station that made it.
+No license file is present. Do not assume permission to reuse or redistribute this repository beyond what the owner grants.
