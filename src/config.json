@@ -94,6 +94,7 @@
     "watchTools": ["npm", "pnpm", "yarn", "bun"],
     "watchScript": "watch",
     "watchPattern": "^(?:--watch(?:=.*)?|watch:.+)$",
+    "absolutePath": "^(?:[a-z]:|[\\\\/~$%])",
     "followCommands": [
       { "tools": ["kubectl"], "flag": "wait" },
       { "tools": ["gh"], "prefix": ["run", "watch"] },
@@ -120,6 +121,7 @@
       "nice": { "values": ["-n", "--adjustment"] },
       "nohup": {},
       "time": { "values": ["-o", "-f", "--output", "--format"], "switches": ["-p", "-v", "-a"] },
+      "npx": { "values": ["-p", "--package", "--cache", "--registry", "--userconfig"] },
       "command": { "queries": ["-v", "-V"] },
       "stdbuf": { "values": ["-o", "-i", "-e", "--input", "--output", "--error"] },
       "rtk": { "subcommands": ["proxy", "bypass"] },
