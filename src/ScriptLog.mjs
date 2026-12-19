@@ -3,21 +3,26 @@ import { ScriptLog } from './HookEvent.mjs';
 
 export class ScriptHistory {
   constructor(event) {
-    this.path = event.logPath();
+    // Day before first, then today, read as one stream: a script started before
+    // midnight is still open after it. Older day logs are never opened.
+    this.paths = [event.logPath(1), event.logPath(0)];
+  }
+
+  static load(path) {
+    try {
+      return path ? readFileSync(path, 'utf8') : '';
+    } catch {
+      // A missing day is normal. As in round 5, a Poll needs evidence even when storage is down.
+      return '';
+    }
   }
 
   read() {
     const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
     const settled = [];
     let lastCollect = -Infinity;
-    if (!this.path) return state;
-    let log;
-    try {
-      log = readFileSync(this.path, 'utf8');
-    } catch {
-      // As in round 5, a Poll needs evidence even when storage is down.
-      return state;
-    }
+    // The separator keeps a torn last record of one day from fusing with the next day.
+    const log = this.paths.map(path => ScriptHistory.load(path)).join('\n');
 
     // Scan in file order without allocating an array of every line.
     for (let from = 0; from < log.length;) {
