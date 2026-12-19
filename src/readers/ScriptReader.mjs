@@ -457,18 +457,30 @@ export class ScriptReader {
     return fn;
   }
 
-  // JavaScript adds the step to the counter again and again, so a fractional first, bound or step
-  // can run one time more or less than the closed formula says. Count with the same operations.
-  // Share the step budget across the read. Exhaustion leaves the count unknown.
-  countFloatLoop(first, bound, step, comparison) {
+  // Repeated floating-point addition can drift by more than one iteration. Emulate when the
+  // shared budget permits; otherwise bound the count using a lower bound on each increment.
+  // Exactly representable binary steps on the safe integer lattice need no emulation budget.
+  countFloatLoop(first, bound, step, comparison, estimate) {
     const up = comparison.startsWith('<');
+    const next = i => (up ? i + step : i - step);
     const holds = { '<': i => i < bound, '<=': i => i <= bound, '>': i => i > bound, '>=': i => i >= bound }[comparison];
+    if (!holds(first)) return 0;
+    if (next(first) === first) return Infinity;
+    const distance = up ? bound - first : first - bound;
+    if (step === 2 ** Math.round(Math.log2(step)) &&
+        [first / step, bound / step, distance / step].every(Number.isSafeInteger)) return estimate;
+    // A full ulp at the largest operand magnitude bounds the rounding error, including
+    // binade crossings. A nonpositive lower increment cannot establish termination.
+    const error = Math.max(Math.abs(first), Math.abs(bound), step) * Number.EPSILON;
+    const minimumStep = step - error;
+    const upper = minimumStep > 0 ? Math.ceil(distance / minimumStep) + 1 : Infinity;
+    if (estimate + 1 > this.loopSteps) return upper;
     let count = 0;
-    for (let i = first; holds(i); i = up ? i + step : i - step) {
-      if (this.loopSteps <= 0) return NaN;
+    for (let i = first; holds(i); i = next(i)) {
+      if (this.loopSteps <= 0) return upper;
       this.loopSteps--;
       count++;
-      if ((up ? i + step : i - step) === i) return Infinity;
+      if (next(i) === i) return Infinity;
     }
     return count;
   }
@@ -531,7 +543,7 @@ export class ScriptReader {
             ? Math.floor(distance / step) + 1 : Math.ceil(distance / step));
           const numbers = [first, bound, step];
           if (numbers.every(Number.isFinite) && !numbers.every(Number.isInteger)) {
-            times = this.countFloatLoop(first, bound, step, comparison);
+            times = this.countFloatLoop(first, bound, step, comparison, times);
           }
         }
       } else if (w[list] === 'of') {
