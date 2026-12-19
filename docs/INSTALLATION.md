@@ -55,7 +55,7 @@ Enable Codex hooks and register a synchronous `PreToolUse` command in `hooks.jso
 }
 ```
 
-Use `--powershell` only when Codex's unified shell tool actually runs PowerShell. Matchers only cover named tools. A tool outside the matcher receives no pre-hook. Codex does not send another pre-hook when collecting an existing command with `write_stdin`, so repeated collection is outside this hook's enforcement.
+Use `--powershell` only when Codex's unified shell tool actually runs PowerShell. Matchers only cover named tools. A tool outside the matcher receives no pre-hook. Codex does not send another pre-hook when collecting an existing command with `write_stdin`, so repeated collection is outside this hook's enforcement. Use completion events or the board listener to resume work; do not repeatedly call `write_stdin` to wait for completion. Enforce this as an agent instruction, because this adapter receives no event for those collection calls.
 
 **Observed on Adam's PC, 2026-12-19:** Codex reports `hooks` enabled; `C:\Users\Adam\.codex\hooks.json` registers an installed copy at versioned path `2f3c240`. Direct synthetic invocations of both the source and installed copy denied a 45-second foreground pause. A live host denial was not measured in this review; registration and direct invocation alone do not prove enforcement.
 
