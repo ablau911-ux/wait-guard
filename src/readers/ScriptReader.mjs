@@ -509,8 +509,9 @@ export class ScriptReader {
         const up = comparison.startsWith('<');
         if (update && /^(?:<|>)=?$/.test(comparison) && /^(?:\+\+|--|\+=|-=)$/.test(operator) &&
             step > 0 && up === operator.startsWith('+')) {
-          const distance = (up ? bound - first : first - bound) + Number(comparison.endsWith('='));
-          times = Math.max(0, Math.ceil(distance / step));
+          const distance = up ? bound - first : first - bound;
+          times = Math.max(0, comparison.endsWith('=')
+            ? Math.floor(distance / step) + 1 : Math.ceil(distance / step));
         }
       } else if (w[list] === 'of') {
         const [array, end] = this.initializer(list + 1, close);

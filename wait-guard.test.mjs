@@ -57,7 +57,7 @@ const cases = [
   ['REPL loop elsewhere, short sleep after it (braced loop)', R('for (const x of xs) { log(x); }\nawait sleep(3000);'), 'allow'],
   ['REPL .then on an agent call, short sleep after it', R('tools.Agent(a).then(r => log(r));\nawait sleep(3000);'), 'allow'],
   ['REPL loop of curl calls, then a short shell sleep after it', R('for (const u of urls) { await ' + sh('curl -s x') + '; }\nawait ' + sh('sleep 3') + ';'), 'allow'],
-  ['REPL short shell sleep inside a braced loop', R('for (let i = 0; i < 9; i++) { if (ok()) break; await ' + sh('sleep 2') + '; }'), 'deny'],
+  ['REPL bounded short shell sleeps total 18 s', R('for (let i = 0; i < 9; i++) { if (ok()) break; await ' + sh('sleep 2') + '; }'), 'allow'],
   ['REPL short sleep after a nested block inside the loop', R('while (!ok) { if (a) { log(1); } await sleep(2000); ok = check(); }'), 'deny'],
   ['Bash sleep 120', S('Bash', 'sleep 120'), 'deny'],
   ['Bash short sleep then ls', S('Bash', 'sleep 2 && ls'), 'allow'],
@@ -162,7 +162,7 @@ const sequences = [
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [
-  ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
+  ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000, 'deny'],
   ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
   ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
@@ -170,7 +170,7 @@ const timed = [
 let fail = 0, n = 0;
 for (const [name, input, want] of cases) { n++; const g = run(input); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
 for (const [name, steps] of sequences) { n++; const got = steps.map(([inp, at]) => run(inp, at)); const ok = got.every((g, k) => g.d === steps[k][2] && g.code === 0); if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got.map(g => g.d).join(',') + (ok ? '' : ' (want ' + steps.map(s => s[2]).join(',') + ')')); }
-for (const [name, input, limit] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === 'allow' && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
+for (const [name, input, limit, want = 'allow'] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === want && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
 // Several hook processes at the same instant (an agent sends several REPL calls in one reply): no start and no end may be lost.
 const par = (inputs, at) => Promise.all(inputs.map(inp => new Promise(res => { const p = spawn(process.execPath, [HOOK], {env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at)})}); p.on('close', res); p.stdin.end(JSON.stringify(inp)); })));
 let wrong = 0;

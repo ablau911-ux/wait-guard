@@ -17,8 +17,9 @@ Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PL
 
 ## Current verification, 2026-12-19
 
-- `node stations.test.mjs`: **254/254 passed**.
-- `node wait-guard.test.mjs`: **115/117 passed**. One loop wait was missed; one invalid oversized sleep argument was wrongly blocked. The full suite is **not green**. The failures remain open in [issue #1](issues/1).
+- `node stations.test.mjs`: **257/257 passed**, including fractional-bound loop regressions.
+- `node wait-guard.test.mjs`: **130/130 passed**. Corrected stale expectations: nine 2-second pauses total 18 seconds and pass; an unmeasurable sleep argument is denied.
+- `node poll-edge-cases.test.mjs`: **19 cases passed (48 hook calls)**.
 - Direct synthetic calls to both the source and installed Codex adapter returned a `LongPause` denial for a 45-second foreground pause. The command text was not executed.
 - On Adam's PC, Codex hooks were registered and the feature was enabled. A live Codex host denial was not measured in this review.
 

@@ -43,6 +43,10 @@ function uncaught(name, event) {
   passed++;
 }
 
+check('inclusive fractional upper bound counts two iterations', js('for (let i = 0; i <= 1.5; i++) await sleep(10000);'), 'pass', 'ShortPause');
+check('inclusive fractional lower bound counts two iterations', js('for (let i = 2; i >= 0.5; i--) await sleep(10000);'), 'pass', 'ShortPause');
+check('inclusive fractional step counts three iterations', js('for (let i = 0; i <= 1; i += 0.5) await sleep(10000);'), 'block');
+
 // ---- the net: no sign, no work
 uncaught('net: git status', sh('git status'));
 uncaught('net: npm test', sh('npm test'));
