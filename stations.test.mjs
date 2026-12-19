@@ -23,6 +23,7 @@ const ps = command => sh(command, 'PowerShell');
 const js = (code, sid, id) => ({ hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 's' + (++seq), tool_input: { code }, ...(id ? { tool_use_id: id } : {}) });
 const end = (sid, id) => ({ hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: { code: 'log(1)' }, tool_response: { result: 'ok' } });
 const poll = sid => ({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {} });
+const collect = sid => ({ hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_use_id: 'c-' + sid, tool_input: {}, tool_response: { content: 'ok' } });
 const tpl = cmd => '$' + B + cmd + B;
 
 let failed = 0, passed = 0;
@@ -367,16 +368,23 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   const dir = newDir();
   plain(js('log(1)', 'p3', 'a'), T0, dir);
   plain(end('p3', 'a'), T0 + 5000, dir);
-  check('Poll: 5 s after the script ended is a wait', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
-  const real = plain(poll('p3'), T0 + 10000, dir);
-  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after the end is denied and names its station', real.stdout.slice(0, 120));
+  // Issue #4: the end of a script is not its delivery; only a collecting Poll delivers it.
+  check('Poll: 5 s after the script ended, never collected, delivers its result', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 10000, dir);
+  check('Poll: 6 minutes after the end, never collected, delivers its result', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 5000 + 360000, dir);
+  check('Poll: exactly 10 minutes after the end, never collected, delivers its result', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 5000 + 600000, dir);
+  check('Poll: 10 minutes and 1 ms after the end, never collected, is a wait', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 5000 + 600001, dir);
+  plain(collect('p3'), T0 + 11000, dir);
+  check('Poll: 5 s after the script ended and was collected is a wait', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 12000, dir);
+  const real = plain(poll('p3'), T0 + 12000, dir);
+  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after a collected end is denied and names its station', real.stdout.slice(0, 120));
 }
 {
   const dir = newDir();
   plain(js('log(1)', 'p4', 'a'), T0, dir);
   plain(end('p4', 'a'), T0 + 1000, dir);
-  check('Poll: a start 3 s old, already ended, still pairs with its Poll', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3000, dir);
-  check('Poll: 3 001 ms after that start is a wait', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
+  plain(collect('p4'), T0 + 2000, dir);
+  check('Poll: a start 3 s old, already ended and collected, still pairs with its Poll', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3000, dir);
+  check('Poll: 3 001 ms after that start, ended and collected, is a wait', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
 }
 {
   const dir = newDir();
