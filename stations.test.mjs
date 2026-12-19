@@ -60,6 +60,27 @@ check('float drift: huge fractional loop is a block and stays fast', js('for (le
 check('integer loop keeps its exact count: 9 times (29.7 s)', js('for (let i = 0; i < 9; i++) await sleep(3300);'), 'pass', 'ShortPause');
 check('integer loop with an empty range runs 0 times', js('for (let i = 5; i < 2; i++) await sleep(60000);'), 'pass');
 
+// A negative start or bound (issue #62): the tokenizer splits -1 into '-' and '1', and the loop count must stay exact.
+// Known answers from running the plain loops: 10>i>-1 -- = 11, -5<i<5 ++ = 10, 0<=i<=-1 = 0, 10>i>0 -- = 10, 3>=i>=-3 -1 = 7, 0>i>-40 -- = 40.
+check('negative bound: 10 down past -1 runs 11 times (1.1 s)', js('for (let i = 10; i > -1; i--) await sleep(100);'), 'pass', 'ShortPause');
+check('negative start: -5 up to 5 runs 10 times (1 s)', js('for (let i = -5; i < 5; i++) await sleep(100);'), 'pass', 'ShortPause');
+check('negative bound: an empty range runs 0 times', js('for (let i = 0; i <= -1; i++) await sleep(60000);'), 'pass');
+check('positive bound next to the negative cases: 10 down to 1 runs 10 times (1 s)', js('for (let i = 10; i > 0; i--) await sleep(100);'), 'pass', 'ShortPause');
+check('negative bound: 3 down to -3 runs 7 times (28 s)', js('for (let i = 3; i >= -3; i -= 1) await sleep(4000);'), 'pass', 'ShortPause');
+check('negative bound keeps its sign: 0 down past -40 runs 40 times (40 s)', js('for (let i = 0; i > -40; i--) await sleep(1000);'), 'block', 'PauseInLoop');
+check('negative start of a known name: -n to n runs 7 times (35 s)', js('const n = 3; for (let i = -n; i <= n; i++) await sleep(5000);'), 'block', 'PauseInLoop');
+check('negative start of a known name: -n up to n runs 6 times (24 s)', js('const n = 3; for (let i = -n; i < n; i++) await sleep(4000);'), 'pass', 'ShortPause');
+check('negative start of an unknown name stays unknown', js('for (let i = -x; i < 5; i++) await sleep(100000);'), 'block', 'PauseInLoop');
+check('negative start of an unknown name stays unknown for a short pause too', js('for (let i = -x; i < 5; i++) await sleep(100);'), 'block', 'PauseInLoop');
+check('a subtraction in the bound stays unknown', js('for (let i = 0; i < x - 1; i++) await sleep(100);'), 'block', 'PauseInLoop');
+// Pin the exact float count of a negative start: one run less than the plain loop blocks a pause that fits, one run more passes one that does not.
+let negativeFloatRuns = 0;
+for (let i = -0.5; i < 0.5; i += 0.1) negativeFloatRuns++;
+const fitsMs = Math.floor((30000 - 1) / negativeFloatRuns), overMs = Math.ceil(30000 / negativeFloatRuns);
+check('negative float start: -0.5 to 0.5 step 0.1 runs ' + negativeFloatRuns + ' times, just under the limit', js('for (let i = -0.5; i < 0.5; i += 0.1) await sleep(' + fitsMs + ');'), 'pass', 'ShortPause');
+check('negative float start: -0.5 to 0.5 step 0.1 runs ' + negativeFloatRuns + ' times, just at the limit', js('for (let i = -0.5; i < 0.5; i += 0.1) await sleep(' + overMs + ');'), 'block', 'PauseInLoop');
+check('negative float start: -0.5 to 0.5 step 0.1 stays under the limit with a 2 s pause', js('for (let i = -0.5; i < 0.5; i += 0.1) await sleep(2000);'), 'pass', 'ShortPause');
+
 // Running out of the step budget must never decide a block (issue #61 follow-up): a loop that does not fit the
 // budget keeps a finite upper bound, the closed-formula count plus one, and spends no budget.
 let plainRuns = 0;
