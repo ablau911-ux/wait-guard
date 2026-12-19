@@ -22,6 +22,12 @@
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],
+  "reasons": {
+    "PauseInLoop": {
+      "known": "{rounds} rounds × {pause} s = {total} s reaches the {limit} s limit",
+      "unknown": "the number of rounds is unknown"
+    }
+  },
   "clock": {
     "tools": [
       "REPL", "Bash", "PowerShell", "mcp__serena__execute_shell_command",
