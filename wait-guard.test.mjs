@@ -20,6 +20,9 @@ const sh = (cmd) => '$' + B + cmd + B;
 const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
 const M = (tool, sid, id, hook = 'PreToolUse') => ({hook_event_name: hook, tool_name: tool, session_id: sid, tool_use_id: id, tool_input: {}});
 const PP = (sid, response) => ({hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}, tool_response: response});
+// Async REPL (measured live 2026-12-19): the call returns "(dispatched #N)" at dispatch; the settle arrives later inside a Poll result.
+const RD = (sid, id, number) => ({hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: {code: 'log(1)'}, tool_response: '(dispatched #' + number + ')'});
+const EV = (number) => '<event nonce="XyZ" kind="repl-eval" at="2026-12-19T22:00:02.000Z" eval="' + number + '" ms="1400" status="settled">\n<result>{ ok: true }</result>\n</event>';
 // Real Poll result texts (shape copied from this session's Poll results).
 const SETTLED = '<system>authentic event nonces for this delivery: AbC</system>\n<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:05.272Z" eval="1016" ms="16669" status="settled">\n<result>{ ok: true }</result>\n</event>';
 const PENDING = '<event nonce="XyZ" kind="task-notification" at="2026-12-18T09:51:20.105Z">agent finished</event>\n<event nonce="XyZ" kind="repl-status" at="2026-12-18T09:51:49.446Z" pending="1">no output yet — 1 eval pending: #1016 running for 0s. Poll again to keep waiting.</event>';
@@ -123,30 +126,35 @@ const A = (o, agent_id) => Object.assign(o, {agent_id});
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
-  // Issue #4: the end of a script is not its delivery; the Poll that collects it (PostToolUse Poll) closes it.
-  ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [PP('q3', {content: SETTLED}), T0 + 14900, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
-  ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [PP('q4', {content: SETTLED}), T0 + 4900, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
+  // A synchronous end returns its result in the same tool result, so a later Poll with nothing running is a wait.
+  ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
+  ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
   ['script still running after 11 minutes: the Poll keeps waiting', [[R('log(1)', 'q5', 'a'), T0, 'allow'], [P('q5'), T0 + 660000, 'allow']]],
   ['a start with no end is forgotten after 2 hours', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
-  ['a forgotten start does not come back with a new script', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [PP('q7', {content: SETTLED}), T0 + MAX + 8900, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
-  ['two scripts: the first ends, the second still runs', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [PP('q8', {content: SETTLED}), T0 + 3400, 'allow'], [P('q8'), T0 + 3500, 'deny']]],
-  ['two scripts ending in the other order', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [PP('q9', {content: SETTLED}), T0 + 3400, 'allow'], [P('q9'), T0 + 3500, 'deny']]],
+  ['a forgotten start does not come back with a new script', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
+  ['two scripts: the first ends, the second still runs', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [P('q8'), T0 + 3500, 'deny']]],
+  ['two scripts ending in the other order', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [P('q9'), T0 + 3500, 'deny']]],
   ['the same end seen twice counts once', [[R('log(1)', 'q10', 'a'), T0, 'allow'], [R('log(2)', 'q10', 'b'), T0 + 100, 'allow'], [RP('q10', 'a'), T0 + 2000, 'allow'], [RP('q10', 'a'), T0 + 2100, 'allow'], [P('q10'), T0 + 2500, 'allow']]],
   ['an end for an unknown script changes nothing', [[R('log(1)', 'q11', 'a'), T0, 'allow'], [RP('q11', 'zzz'), T0 + 2000, 'allow'], [P('q11'), T0 + 2500, 'allow']]],
   ['a blocked REPL does not open a Poll', [[R('await sleep(60000)', 'q12', 'a'), T0, 'deny'], [P('q12'), T0 + 500, 'deny']]],
   ['sessions are separate', [[R('log(1)', 'q13', 'a'), T0, 'allow'], [P('q14'), T0 + 500, 'deny'], [P('q13'), T0 + 700, 'allow']]],
   ['a new REPL after an ended one opens Poll again', [[R('log(1)', 'q15', 'a'), T0, 'allow'], [RP('q15', 'a'), T0 + 1000, 'allow'], [R('log(2)', 'q15', 'b'), T0 + 5000, 'allow'], [P('q15'), T0 + 5500, 'allow']]],
-  ['two agents in one session are separate callers (agent_id)', [[A(R('log(1)', 'q20', 'a'), 'agA'), T0, 'allow'], [A(R('log(2)', 'q20', 'b'), 'agB'), T0 + 100, 'allow'], [A(RP('q20', 'b'), 'agB'), T0 + 3000, 'allow'], [A(P('q20'), 'agA'), T0 + 3500, 'allow'], [A(PP('q20', {content: SETTLED}), 'agB'), T0 + 3900, 'allow'], [A(P('q20'), 'agB'), T0 + 4000, 'deny']]],
+  ['two agents in one session are separate callers (agent_id)', [[A(R('log(1)', 'q20', 'a'), 'agA'), T0, 'allow'], [A(R('log(2)', 'q20', 'b'), 'agB'), T0 + 100, 'allow'], [A(RP('q20', 'b'), 'agB'), T0 + 3000, 'allow'], [A(P('q20'), 'agA'), T0 + 3500, 'allow'], [A(P('q20'), 'agB'), T0 + 4000, 'deny']]],
   ['the end of an agent script does not end a main-session script with the same id', [[R('log(1)', 'q22', 'a'), T0, 'allow'], [A(RP('q22', 'a'), 'agC'), T0 + 1000, 'allow'], [P('q22'), T0 + 1500, 'allow']]],
   ['the main session does not ride on an agent script', [[A(R('log(1)', 'q23', 'a'), 'agD'), T0, 'allow'], [P('q23'), T0 + 500, 'deny']]],
   ['Poll replies change nothing: a "settled" event text does not end a script', [[R('log(1)', 'q30', 'a'), T0, 'allow'], [PP('q30', {content: SETTLED}), T0 + 1000, 'allow'], [P('q30'), T0 + 1500, 'allow']]],
   ['Poll replies change nothing: a status line with pending 0 does not end a script', [[R('log(1)', 'q31', 'a'), T0, 'allow'], [PP('q31', {content: PENDING.replace('pending="1"', 'pending="0"')}), T0 + 1000, 'allow'], [P('q31'), T0 + 1500, 'allow']]],
   ['Poll replies change nothing: a status line with pending 1 does not open a Poll', [[PP('q32', {content: PENDING}), T0, 'allow'], [P('q32'), T0 + 500, 'deny']]],
-  ['old-style calls without tool_use_id still pair', [[R('log(1)', 'q33'), T0, 'allow'], [P('q33'), T0 + 500, 'allow'], [RP('q33'), T0 + 1000, 'allow'], [PP('q33', {content: SETTLED}), T0 + 4900, 'allow'], [P('q33'), T0 + 5000, 'deny']]],
+  ['old-style calls without tool_use_id still pair', [[R('log(1)', 'q33'), T0, 'allow'], [P('q33'), T0 + 500, 'allow'], [RP('q33'), T0 + 1000, 'allow'], [P('q33'), T0 + 5000, 'deny']]],
   // Measured live 13:13: a 6 ms script ended 48 ms before the hook saw the Poll sent in the same reply.
   ['a fast script that ended before its own Poll: the Poll still delivers the result', [[R('log(1)', 'q35', 'a'), T0, 'allow'], [RP('q35', 'a'), T0 + 100, 'allow'], [P('q35'), T0 + 150, 'allow']]],
-  ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [PP('q36', {content: SETTLED}), T0 + 3000, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
-  ['a script end nobody collected still delivers to a Poll after 3 s', [[R('log(1)', 'q37', 'a'), T0, 'allow'], [RP('q37', 'a'), T0 + 100, 'allow'], [P('q37'), T0 + 3100, 'allow'], [P('q37'), T0 + 360000, 'allow']]],
+  ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['a synchronous script end delivered its result: a Poll after 3 s is a wait (was allow: ten minute window)', [[R('log(1)', 'q37', 'a'), T0, 'allow'], [RP('q37', 'a'), T0 + 100, 'allow'], [P('q37'), T0 + 2900, 'allow'], [P('q37'), T0 + 3100, 'deny'], [P('q37'), T0 + 360000, 'deny']]],
+  ['async: a dispatch receipt does not end the script', [[R('log(1)', 'q40', 'a'), T0, 'allow'], [RD('q40', 'a', 7), T0 + 200, 'allow'], [P('q40'), T0 + 20000, 'allow']]],
+  ['async: a Poll result that only says running delivers nothing', [[R('log(1)', 'q41', 'a'), T0, 'allow'], [RD('q41', 'a', 7), T0 + 200, 'allow'], [PP('q41', {content: PENDING}), T0 + 1100, 'allow'], [P('q41'), T0 + 20000, 'allow']]],
+  ['async: the Poll result that carries the settle delivers the script', [[R('log(1)', 'q42', 'a'), T0, 'allow'], [RD('q42', 'a', 7), T0 + 200, 'allow'], [PP('q42', {content: EV(7)}), T0 + 20000, 'allow'], [P('q42'), T0 + 30000, 'deny']]],
+  ['async: the settle of another script leaves it running', [[R('log(1)', 'q43', 'a'), T0, 'allow'], [RD('q43', 'a', 7), T0 + 200, 'allow'], [PP('q43', {content: EV(8)}), T0 + 20000, 'allow'], [P('q43'), T0 + 30000, 'allow']]],
+  ['async: a script that never settles is forgotten after 2 hours', [[R('log(1)', 'q44', 'a'), T0, 'allow'], [RD('q44', 'a', 7), T0 + 200, 'allow'], [P('q44'), T0 + MAX - 1000, 'allow'], [P('q44'), T0 + MAX + 1000, 'deny']]],
   ['Serena call can deliver through Poll while running', [[M('mcp__serena__find_symbol', 'm1', 'a'), T0, 'allow'], [P('m1'), T0 + 5000, 'allow']]],
   ['Gitea result can be collected after a slow call ends', [[M('mcp__gitea__get_issue', 'm2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm2', 'a', 'PostToolUse'), T0 + 10000, 'allow'], [P('m2'), T0 + 10100, 'allow'], [P('m2'), T0 + 13100, 'deny']]],
   ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
@@ -166,6 +174,7 @@ const sequences = [
 const timed = [
   ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
   ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
+  ['a 700 KB Poll reply of settled events answers within 3 s', PP('q92', {content: '<event kind="repl-eval" eval="1" status="settled">'.repeat(14000)}), 3000],
   ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
 ];
@@ -180,7 +189,7 @@ for (let k = 0; k < 10; k++) {
   const sid = 'par' + k; const ids = [1, 2, 3, 4, 5, 6, 7, 8].map(i => 'c' + i);
   await par(ids.map(id => R('log(1)', sid, id)), T0);
   await par(ids.slice(0, 7).map(id => RP(sid, id)), T0 + 1000);
-  const a = run(P(sid), T0 + 2000).d; run(RP(sid, 'c8'), T0 + 3000); run(PP(sid, {content: SETTLED}), T0 + 3500); const b = run(P(sid), T0 + 4000).d;
+  const a = run(P(sid), T0 + 2000).d; run(RP(sid, 'c8'), T0 + 3000); const b = run(P(sid), T0 + 4000).d;
   if (a !== 'allow' || b !== 'deny') wrong++;
 }
 n++; if (wrong) fail++; console.log((wrong ? 'FAIL ' : 'PASS ') + 'eight scripts start at the same instant, seven end at the same instant: nothing lost (10 rounds)' + (wrong ? ' -> ' + wrong + ' rounds wrong' : ''));

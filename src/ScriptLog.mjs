@@ -10,6 +10,9 @@ export class ScriptHistory {
     const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
     let lastCollect = -Infinity;
     let lastSettled = -Infinity;
+    // An async script is dispatched under one id and settled under its eval number.
+    const dispatched = new Map();
+    const settled = new Set();
     if (!this.path) return state;
     let log;
     try {
@@ -32,9 +35,18 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at, tool, collect } = row;
+      const { start, id, at, tool, collect, dispatch } = row;
       if (collect) {
         lastCollect = Math.max(lastCollect, at);
+        continue;
+      }
+      // A dispatch receipt is not an end, and a Poll result that names no settle collects nothing of it.
+      if (dispatch) {
+        dispatched.set(dispatch, id);
+        continue;
+      }
+      if (row.settled) {
+        settled.add(id);
         continue;
       }
       if (!start && !tool && state.open.has(id)) lastSettled = Math.max(lastSettled, at);
@@ -50,9 +62,10 @@ export class ScriptHistory {
         state.open.delete(id);
       }
     }
+    // The Poll that delivered a settle ends its script with no delivery window.
+    for (const number of settled) state.open.delete(dispatched.get(number));
     // Compare event times, not append order: end hooks can finish out of order.
-    // A settled script stays undelivered until a Poll collects after its end,
-    // whether or not an earlier Poll collected while it ran.
+    // A synchronous end writes its own collection, so only a torn write leaves an end undelivered.
     if (lastCollect < lastSettled) state.undelivered = lastSettled;
     return state;
   }

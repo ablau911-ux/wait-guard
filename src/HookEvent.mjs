@@ -107,21 +107,78 @@ export class ScriptLog {
     const phase = event.hook === 'PreToolUse' ? 'start' :
       config.endEvents.includes(event.hook) ? 'end' : undefined;
     if (!phase) return;
-    const kind = collected ? config.records['poll-end'] :
-      config.records[trackedTool ? 'tool-' + phase : phase === 'start' ? 'script' : 'script-end'];
     const path = event.logPath();
     if (!path) return;
-    const record = [kind, JsonId.encode(event.raw.tool_use_id), event.now];
+    const id = JsonId.encode(event.raw.tool_use_id);
+    const { tool_response: response } = event.raw;
+    const rows = [];
+    if (collected) {
+      // A Poll delivers the scripts its result reports as settled, and nothing else.
+      rows.push([config.records['poll-end'], id, event.now]);
+      for (const number of ScriptLog.settled(response)) rows.push([config.records.settle, number, event.now]);
+    } else if (!trackedTool && phase === 'end') {
+      const number = ScriptLog.dispatched(response);
+      if (number) {
+        // An async REPL call returns a receipt at dispatch; its script still runs.
+        rows.push([config.records.dispatch, id, event.now, number]);
+      } else {
+        // A synchronous script returned its result in this same tool result: end and delivery.
+        rows.push([config.records['script-end'], id, event.now], [config.records['poll-end'], id, event.now]);
+      }
+    } else {
+      rows.push([config.records[trackedTool ? 'tool-' + phase : 'script'], id, event.now]);
+    }
     mkdirSync(event.dir, { recursive: true });
     // One append with a leading separator survives a torn previous record.
-    appendFileSync(path, Buffer.from('\n' + JSON.stringify(record)));
+    appendFileSync(path, Buffer.from(rows.map(row => '\n' + JSON.stringify(row)).join('')));
+  }
+
+  // Every string inside a tool response, whatever its JSON shape.
+  static *strings(value, depth = 0) {
+    if (typeof value === 'string') {
+      yield value;
+    } else if (value && typeof value === 'object' && depth < config.maxDepth) {
+      for (const item of Object.values(value)) yield* ScriptLog.strings(item, depth + 1);
+    }
+  }
+
+  // The eval number in an async dispatch receipt such as "(dispatched #569)".
+  static dispatched(response) {
+    const receipt = new RegExp(config.replAsync.dispatched);
+    for (const text of ScriptLog.strings(response)) {
+      const number = receipt.exec(text)?.[1];
+      if (number) return number;
+    }
+  }
+
+  // The eval numbers of the settled-script events a Poll result carries.
+  static settled(response) {
+    const { event, settled, number: numberPattern } = config.replAsync;
+    const tags = new RegExp(event, 'g');
+    const conditions = settled.map(pattern => new RegExp(pattern));
+    const numberOf = new RegExp(numberPattern);
+    const found = new Set();
+    for (const text of ScriptLog.strings(response)) {
+      for (const [tag] of text.matchAll(tags)) {
+        if (!conditions.every(condition => condition.test(tag))) continue;
+        const number = numberOf.exec(tag)?.[1];
+        if (number) found.add(number);
+      }
+    }
+    return found;
   }
 
   static decode(line) {
     const row = JSON.parse(line);
-    if (!Array.isArray(row) || row.length !== config.recordFields) return;
-    const [kind, id, at] = row;
+    if (!Array.isArray(row)) return;
+    const [kind, id, at, number] = row;
     if (typeof id !== 'string' || !Number.isFinite(at)) return;
+    // A dispatch row has one more field: the eval number its settle will name.
+    if (kind === config.records.dispatch) {
+      return row.length === config.recordFields + 1 && typeof number === 'string' ? { dispatch: number, id, at } : undefined;
+    }
+    if (row.length !== config.recordFields) return;
+    if (kind === config.records.settle) return { settled: true, id, at };
     if (kind === config.records['poll-end']) return { collect: true, id, at };
     if (kind === config.records.script) return { start: true, id, at };
     if (kind === config.records['script-end']) return { start: false, id, at };
