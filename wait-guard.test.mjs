@@ -150,6 +150,14 @@ const sequences = [
   ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
   ['parallel MCP calls keep Poll open until all finish', [[M('mcp__serena__find_symbol', 'm4', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b'), T0 + 100, 'allow'], [M('mcp__serena__find_symbol', 'm4', 'a', 'PostToolUse'), T0 + 5000, 'allow'], [P('m4'), T0 + 6000, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b', 'PostToolUse'), T0 + 10000, 'allow'], [P('m4'), T0 + 14000, 'deny']]],
   ['another caller cannot collect MCP results', [[M('mcp__serena__find_symbol', 'm5', 'a'), T0, 'allow'], [P('m5-other'), T0 + 100, 'deny']]],
+  ['an unmatched MCP end cannot open Poll', [[M('mcp__gitea__get_issue', 'edge1', 'a', 'PostToolUse'), T0, 'allow'], [P('edge1'), T0 + 100, 'deny']]],
+  ['a duplicate MCP end cannot renew Poll delivery', [[M('mcp__gitea__get_issue', 'edge2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'edge2', 'a', 'PostToolUse'), T0 + 100, 'allow'], [M('mcp__gitea__get_issue', 'edge2', 'a', 'PostToolUse'), T0 + 5000, 'allow'], [P('edge2'), T0 + 5100, 'deny']]],
+  ['lookalike MCP prefix cannot open Poll', [[M('mcp__serena_fake__find_symbol', 'edge3', 'a'), T0, 'allow'], [P('edge3'), T0 + 100, 'deny']]],
+  ['untracked MCP server cannot open Poll', [[M('mcp__github__get_issue', 'edge4', 'a'), T0, 'allow'], [P('edge4'), T0 + 100, 'deny']]],
+  ['MCP result cannot cross agent identity', [[A(M('mcp__serena__find_symbol', 'edge5', 'a'), 'agentA'), T0, 'allow'], [A(P('edge5'), 'agentB'), T0 + 100, 'deny']]],
+  ['MCP result cannot cross transcript identity', [[Object.assign(M('mcp__serena__find_symbol', 'edge6', 'a'), {transcript_path: 'first'}), T0, 'allow'], [Object.assign(P('edge6'), {transcript_path: 'second'}), T0 + 100, 'deny']]],
+  ['a stale MCP start cannot hold Poll open beyond 2 hours', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
+  ['an MCP call without a session ID cannot open Poll', [[M('mcp__serena__find_symbol', '', 'a'), T0, 'allow'], [P('edge8'), T0 + 100, 'deny']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).

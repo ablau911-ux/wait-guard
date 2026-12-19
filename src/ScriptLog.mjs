@@ -31,7 +31,10 @@ export class ScriptHistory {
       }
       if (!row) continue;
       const { start, id, at, tool } = row;
-      if (tool && !start) state.lastToolEnd = at;
+      // Only a completion paired to an accepted start can open a delivery window.
+      if (tool && !start && state.open.has(id)) {
+        state.lastToolEnd = Math.max(state.lastToolEnd, at);
+      }
       if (start) {
         // Keep the youngest open start per id, even after a clock change.
         state.open.set(id, Math.max(state.open.get(id) ?? -Infinity, at));
