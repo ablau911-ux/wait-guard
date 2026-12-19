@@ -99,8 +99,14 @@ export class HookEvent {
 // signs can append a start without loading the poll reader or the belt.
 export class ScriptLog {
   static append(event) {
-    const kind = config.records[event.kind];
-    if (event.tool !== config.scriptTool || !kind || event.explain) return;
+    if (event.explain) return;
+    const trackedTool = typeof event.tool === 'string' &&
+      config.pollSources.some(prefix => event.tool.startsWith(prefix));
+    if (event.tool !== config.scriptTool && !trackedTool) return;
+    const phase = event.hook === 'PreToolUse' ? 'start' :
+      config.endEvents.includes(event.hook) ? 'end' : undefined;
+    if (!phase) return;
+    const kind = config.records[trackedTool ? 'tool-' + phase : phase === 'start' ? 'script' : 'script-end'];
     const path = event.logPath();
     if (!path) return;
     const record = [kind, JsonId.encode(event.raw.tool_use_id), event.now];
@@ -116,5 +122,7 @@ export class ScriptLog {
     if (typeof id !== 'string' || !Number.isFinite(at)) return;
     if (kind === config.records.script) return { start: true, id, at };
     if (kind === config.records['script-end']) return { start: false, id, at };
+    if (kind === config.records['tool-start']) return { start: true, id, at, tool: true };
+    if (kind === config.records['tool-end']) return { start: false, id, at, tool: true };
   }
 }

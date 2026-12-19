@@ -10,21 +10,21 @@ Add a `PreToolUse` command hook for shell and script tools, plus end hooks for s
 {
   "hooks": {
     "PreToolUse": [{
-      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__execute_shell_command",
+      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
       }]
     }],
     "PostToolUse": [{
-      "matcher": "REPL",
+      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
       }]
     }],
     "PostToolUseFailure": [{
-      "matcher": "REPL",
+      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
@@ -34,7 +34,7 @@ Add a `PreToolUse` command hook for shell and script tools, plus end hooks for s
 }
 ```
 
-The script log pairs start/end events by tool-use ID. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
+The call log pairs REPL, Serena, and Gitea starts and ends by tool-use ID. Poll can collect a running call or a Serena or Gitea result that finished within 3 seconds. Update all three hook matchers together so a call's start and end are both recorded. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
 
 ## Codex CLI
 

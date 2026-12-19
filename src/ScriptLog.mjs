@@ -7,7 +7,7 @@ export class ScriptHistory {
   }
 
   read() {
-    const state = { open: new Map(), lastStart: -Infinity };
+    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity };
     if (!this.path) return state;
     let log;
     try {
@@ -30,7 +30,8 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at } = row;
+      const { start, id, at, tool } = row;
+      if (tool && !start) state.lastToolEnd = at;
       if (start) {
         // Keep the youngest open start per id, even after a clock change.
         state.open.set(id, Math.max(state.open.get(id) ?? -Infinity, at));

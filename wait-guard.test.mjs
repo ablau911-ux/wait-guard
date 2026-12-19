@@ -18,6 +18,7 @@ const MAX = 7200000;
 const S = (tool, command, bg) => ({hook_event_name: 'PreToolUse', tool_name: tool, session_id: 't', tool_input: Object.assign({command}, bg ? {run_in_background: true} : {})});
 const sh = (cmd) => '$' + B + cmd + B;
 const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
+const M = (tool, sid, id, hook = 'PreToolUse') => ({hook_event_name: hook, tool_name: tool, session_id: sid, tool_use_id: id, tool_input: {}});
 const PP = (sid, response) => ({hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}, tool_response: response});
 // Real Poll result texts (shape copied from this session's Poll results).
 const SETTLED = '<system>authentic event nonces for this delivery: AbC</system>\n<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:05.272Z" eval="1016" ms="16669" status="settled">\n<result>{ ok: true }</result>\n</event>';
@@ -144,6 +145,11 @@ const sequences = [
   // Measured live 13:13: a 6 ms script ended 48 ms before the hook saw the Poll sent in the same reply.
   ['a fast script that ended before its own Poll: the Poll still delivers the result', [[R('log(1)', 'q35', 'a'), T0, 'allow'], [RP('q35', 'a'), T0 + 100, 'allow'], [P('q35'), T0 + 150, 'allow']]],
   ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['Serena call can deliver through Poll while running', [[M('mcp__serena__find_symbol', 'm1', 'a'), T0, 'allow'], [P('m1'), T0 + 5000, 'allow']]],
+  ['Gitea result can be collected after a slow call ends', [[M('mcp__gitea__get_issue', 'm2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm2', 'a', 'PostToolUse'), T0 + 10000, 'allow'], [P('m2'), T0 + 10100, 'allow'], [P('m2'), T0 + 13100, 'deny']]],
+  ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
+  ['parallel MCP calls keep Poll open until all finish', [[M('mcp__serena__find_symbol', 'm4', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b'), T0 + 100, 'allow'], [M('mcp__serena__find_symbol', 'm4', 'a', 'PostToolUse'), T0 + 5000, 'allow'], [P('m4'), T0 + 6000, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b', 'PostToolUse'), T0 + 10000, 'allow'], [P('m4'), T0 + 14000, 'deny']]],
+  ['another caller cannot collect MCP results', [[M('mcp__serena__find_symbol', 'm5', 'a'), T0, 'allow'], [P('m5-other'), T0 + 100, 'deny']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
