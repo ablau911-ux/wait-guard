@@ -131,7 +131,13 @@
       "ssh": { "values": ["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"], "switches": ["-t", "-T", "-n", "-q", "-v"], "remote": true },
       "exec": { "values": ["-a"], "switches": ["-c", "-l"] },
       "setsid": { "switches": ["-f", "-w", "--fork", "--wait"] },
-      "timeout": { "values": ["-k", "-s", "--kill-after", "--signal"], "switches": ["--preserve-status", "--foreground", "-v", "--verbose"] }
+      "timeout": { "values": ["-k", "-s", "--kill-after", "--signal"], "switches": ["--preserve-status", "--foreground", "-v", "--verbose"] },
+      "bunx": { "values": ["-p", "--package", "--cwd", "--env-file", "--minimum-release-age"], "switches": ["--bun", "--no-install"] },
+      "bun": { "subcommands": ["x"], "subcommandRequired": true, "values": ["-p", "--package", "--cwd", "--env-file", "--minimum-release-age"], "switches": ["--bun", "--no-install"] },
+      "pnpm": { "subcommands": ["dlx", "exec"], "subcommandRequired": true, "values": ["--package", "--allow-build", "--minimum-release-age", "--minimum-release-age-exclude", "--cpu", "--os", "--libc", "--filter", "--resume-from"], "switches": ["-c", "--shell-mode", "-s", "--silent", "-r", "--recursive", "--parallel"] },
+      "yarn": { "subcommands": ["dlx", "exec"], "subcommandRequired": true, "values": ["-p", "--package"], "switches": ["-q", "--quiet"] },
+      "pnpx": { "values": ["--package", "--allow-build", "--minimum-release-age", "--minimum-release-age-exclude", "--cpu", "--os", "--libc"], "switches": ["-c", "--shell-mode", "-s", "--silent"] },
+      "npm": { "subcommands": ["exec", "x"], "subcommandRequired": true, "values": ["--package", "-w", "--workspace", "--allow-scripts"], "switches": ["-y", "--yes", "--no", "--workspaces", "--ws", "--include-workspace-root"] }
     },
     "evaluate": ["eval", "invoke-expression", "iex"],
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
