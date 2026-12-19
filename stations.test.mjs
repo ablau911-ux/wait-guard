@@ -435,6 +435,68 @@ for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sle
   if (r.status === 0 && decision === want) passed++; else fail('BOM event: ' + command, decision + ', want ' + want);
 }
 
+// Issue #80: a command that will wait is denied through the existing stations. A command that may wait up to a limit
+// (the network or another process decides how long) is noted and never blocked.
+const ATOMICS = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,';
+check('node -e Atomics.wait 60 s', sh('node -e "' + ATOMICS + '60000)"'), 'block', 'LongPause');
+check('node --eval Atomics.wait 60 s', sh('node --eval "' + ATOMICS + '60000)"'), 'block', 'LongPause');
+check('node -p Atomics.wait 60 s', sh('node -p "' + ATOMICS + '60000)"'), 'block', 'LongPause');
+check('node --eval setTimeout 60 s takes the -e path', sh('node --eval "setTimeout(() => {}, 60000)"'), 'block', 'LongPause');
+check('node -e setTimeout 60 s stays caught', sh('node -e "setTimeout(() => {}, 60000)"'), 'block', 'LongPause');
+check('node -e Atomics.wait 2 s is a short pause', sh('node -e "' + ATOMICS + '2000)"'), 'pass', 'ShortPause');
+check('node -e Atomics.wait with a length from a name is unknown', sh('node -e "' + ATOMICS + 'ms)"'), 'block', 'PauseOfUnknownLength');
+
+check('nc -l listens forever', sh('nc -l 45999'), 'block', 'EndlessFollow');
+check('ncat -l listens forever', sh('ncat -l 45999'), 'block', 'EndlessFollow');
+check('netcat with combined flags listens forever', sh('netcat -lvp 45999'), 'block', 'EndlessFollow');
+check('ncat --listen listens forever', sh('ncat --listen 45999'), 'block', 'EndlessFollow');
+check('busybox nc -l listens forever', sh('busybox nc -l -p 45999'), 'block', 'EndlessFollow');
+check('a listener under a deadline of 60 s', sh('timeout 60 nc -l 45999'), 'block', 'EndlessFollow');
+check('a listener under a deadline of 10 s is a short pause', sh('timeout 10 nc -l 45999'), 'pass', 'ShortPause');
+check('a background listener passes', sh('nc -l 45999', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+uncaught('nc as a client is ordinary work', sh('nc -zv 127.0.0.1 80'));
+
+check('timeout 60 yes never ends by itself', sh('timeout 60 yes > /dev/null'), 'block', 'EndlessFollow');
+check('timeout 10 yes is a short pause', sh('timeout 10 yes > /dev/null'), 'pass', 'ShortPause');
+check('timeout 60 cat with no file ends at once: the tool gives cat no open stdin', sh('timeout 60 cat'), 'pass');
+check('timeout 60 cat of a file ends by itself', sh('timeout 60 cat notes.txt'), 'pass');
+check('timeout 60 cat of piped text ends by itself', sh('echo hi | timeout 60 cat'), 'pass');
+check('timeout 60 cat of a here-document ends by itself', sh('timeout 60 cat <<EOF\nhi\nEOF'), 'pass');
+check('timeout 60 tail -f stays caught', sh('timeout 60 tail -f app.log'), 'block', 'EndlessFollow');
+check('timeout 60 sleep infinity stays caught', sh('timeout 60 sleep infinity'), 'block', 'PauseOfUnknownLength');
+check('timeout 5 npm test is as before', sh('timeout 5 npm test'), 'pass');
+check('yes with no deadline feeds a pipe', sh('yes | head -n 3'), 'pass');
+
+check('busybox sleep 60', sh('busybox sleep 60'), 'block', 'LongPause');
+check('busybox sleep 2', sh('busybox sleep 2'), 'pass', 'ShortPause');
+
+check('Task.Delay 60 s then Wait', ps('[System.Threading.Tasks.Task]::Delay(60000).Wait()'), 'block', 'LongPause');
+check('Task.Delay by its short namespace then Wait', ps('[Threading.Tasks.Task]::Delay(60000).Wait()'), 'block', 'LongPause');
+check('Task.Delay then GetAwaiter().GetResult()', ps('[Threading.Tasks.Task]::Delay(60000).GetAwaiter().GetResult()'), 'block', 'LongPause');
+check('Task.Delay 2 s then Wait is a short pause', ps('[System.Threading.Tasks.Task]::Delay(2000).Wait()'), 'pass', 'ShortPause');
+check('Thread.Sleep 60 s stays caught', ps('[Threading.Thread]::Sleep(60000)'), 'block', 'LongPause');
+
+check('curl --max-time is noted', sh('curl --max-time 60 http://10.255.255.1'), 'note', 'UnknownBin');
+check('curl -m is noted', sh('curl -s -m 60 http://10.255.255.1'), 'note', 'UnknownBin');
+uncaught('curl with no limit is ordinary work', sh('curl -s http://localhost:3000/health'));
+uncaught('curl retry options are no limit', sh('curl --retry 5 --retry-delay 30 --retry-connrefused http://localhost:3000/'));
+check('ping with a reply limit is noted', sh('ping -n 1 -w 60000 10.255.255.1'), 'note', 'UnknownBin');
+check('ping -n 4 is as before', sh('ping -n 4 localhost'), 'pass', 'ShortPause');
+check('ssh ConnectTimeout is noted', sh('ssh -o ConnectTimeout=60 10.255.255.1'), 'note', 'UnknownBin');
+uncaught('ssh with other options is ordinary work', sh('ssh -o StrictHostKeyChecking=no host ls'));
+check('flock -w is noted', sh('flock -w 60 /tmp/lk true'), 'note', 'UnknownBin');
+uncaught('flock -n does not wait', sh('flock -n /tmp/lk true'));
+check('read -t is noted', sh('read -t 60 x'), 'note', 'UnknownBin');
+check('wait on a literal pid is noted', sh('wait 1234'), 'note', 'UnknownBin');
+check('docker wait is noted', sh('docker wait abc'), 'note', 'UnknownBin');
+uncaught('docker ps is ordinary work', sh('docker ps'));
+check('Wait-Event is noted', ps('Wait-Event -Timeout 60'), 'note', 'UnknownBin');
+noNote('a noted command mentioned as data gets no note', sh('echo "docker wait abc; read -t 5 x; curl -m 60 y"'));
+noNote('a commit message that names noted commands gets no note', sh('git commit -m "add curl --max-time and docker wait 1234 to the notes"'));
+
+check('bare Task.Delay returns immediately', ps('[Task]::Delay(60000)'), 'pass');
+check('redirected cat finishes', sh('timeout 60 cat < notes.txt'), 'pass');
+check('piped yes finishes', sh('timeout 60 yes | head -n 3'), 'pass');
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));

@@ -59,20 +59,27 @@
   "signs": [
     "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
-    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
+    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait",
+    "ConnectTimeout", "Task]::Delay"
   ],
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
   "shapes": {
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
-    "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+"
+    "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+",
+    "listener": "(?<![\\w-])(?:nc|ncat|netcat)(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z0-9]*l[a-z0-9]*|--listen)(?![\\w-])",
+    "curl limit": "(?<![\\w-])curl(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z]*m|--max-time)(?![a-z-])",
+    "flock limit": "(?<![\\w-])flock\\s(?:[^;&|\\n]{0,200}\\s)?(?:-w|--wait|--timeout)(?![a-z-])",
+    "read limit": "(?<![\\w-])read\\s(?:[^;&|\\n]{0,200}\\s)?-[a-z]*t(?![a-z-])"
   },
   "shell": {
     "units": { "us": 0.001, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000 },
     "pauses": ["sleep", "start-sleep", "usleep", "choice", "timeout"],
-    "threadSleep": "thread\\]::sleep$",
+    "dotnetPause": "(?:thread\\]::sleep|task\\]::delay)$",
+    "asyncPause": "task\\]::delay$",
+    "awaitedPause": "\\.(?:wait|getresult)\\s*\\(",
     "processWait": "\\.waitforexit$",
-    "inlineCalls": { "time.sleep": "s", "asyncio.sleep": "s", "usleep": "us", "sleep": "s", "settimeout": "ms" },
-    "inlineTimer": "settimeout",
+    "inlineCalls": { "time.sleep": "s", "asyncio.sleep": "s", "usleep": "us", "sleep": "s", "settimeout": "ms", "atomics.wait": "ms" },
+    "inlineArgument": { "settimeout": 1, "atomics.wait": 3 },
     "pauseUnits": { "usleep": "us" },
     "multiPause": "sleep",
     "deadline": "timeout",
@@ -104,7 +111,8 @@
       { "tools": ["docker", "docker-compose", "kubectl", "oc", "podman"], "word": "logs", "pattern": "^(-(?=[a-zA-Z]*f)[a-zA-Z]+|--follow(?:=.*)?)$" },
       { "tools": ["aws"], "prefix": ["logs", "tail"], "flag": "--follow" },
       { "tools": ["get-content", "gc"], "flagPattern": "^-wait(?::\\$true)?$" },
-      { "tools": ["type", "cat"], "powershell": true, "flagPattern": "^-wait(?::\\$true)?$" }
+      { "tools": ["type", "cat"], "powershell": true, "flagPattern": "^-wait(?::\\$true)?$" },
+      { "tools": ["nc", "ncat", "netcat"], "pattern": "^(?:-(?=[a-zA-Z0-9]*[lL])[a-zA-Z0-9]+|--listen)$" }
     ],
     "probe": ["ping", "ping6", "test-connection"],
     "countFlags": ["-n", "/n", "-c", "-count"],
@@ -114,6 +122,17 @@
     "wait": "wait",
     "waiters": ["wait-on", "wait-port", "wait-for-it"],
     "waiterRunners": ["npx"],
+    "neverEnds": ["yes"],
+    "mayWait": [
+      { "tools": ["curl"], "pattern": "^(?:-[a-z]*m(?![a-z-]).*|--max-time(?:=.*)?)$" },
+      { "tools": ["ping", "ping6"], "pattern": "^-w\\d*$" },
+      { "tools": ["ssh"], "pattern": "connecttimeout=" },
+      { "tools": ["flock"], "pattern": "^(?:-w\\d*|--wait|--timeout)(?:=.*)?$" },
+      { "tools": ["read"], "pattern": "^-[a-z]*t(?![a-z-]).*$" },
+      { "tools": ["wait"], "pattern": "^\\d+$" },
+      { "tools": ["docker", "podman"], "pattern": "^wait$" },
+      { "tools": ["wait-event"] }
+    ],
     "timedWait": { "wait-process": "-timeout" },
     "foreverFlags": ["-t", "/t", "-continuous"],
     "wrappers": {
@@ -122,6 +141,7 @@
       "env": { "values": ["-u", "-C", "-S", "--unset", "--chdir", "--split-string"], "switches": ["-i", "--ignore-environment"] },
       "nice": { "values": ["-n", "--adjustment"] },
       "nohup": {},
+      "busybox": {},
       "time": { "values": ["-o", "-f", "--output", "--format"], "switches": ["-p", "-v", "-a"] },
       "command": { "queries": ["-v", "-V"] },
       "stdbuf": { "values": ["-o", "-i", "-e", "--input", "--output", "--error"] },
@@ -136,7 +156,7 @@
     "evaluate": ["eval", "invoke-expression", "iex"],
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
-    "interpreters": { "python": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "php": "-r" },
+    "interpreters": { "python": ["-c"], "node": ["-e", "--eval", "-p", "--print"], "perl": ["-e"], "ruby": ["-e"], "php": ["-r"] },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],
