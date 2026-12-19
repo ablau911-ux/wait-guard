@@ -232,7 +232,7 @@ timed('1 MB of while headers', 'hang', 'medium', 'while(a)'.repeat(130000), 'all
 timed('1 MB of arrows', 'hang', 'medium', 'x => '.repeat(200000), 'allow', 'must answer fast');
 timed('1 MB of block comment starts', 'hang', 'medium', '/*'.repeat(500000), 'allow', 'must answer fast');
 timed('1 MB of one quote', 'hang', 'medium', '"'.repeat(1048576), 'allow', 'must answer fast');
-timed('1 MB of sleep calls of 1 ms', 'hang', 'medium', 'await sleep(1);\n'.repeat(65000), 'allow', 'must answer fast; each pause is 1 ms');
+timed('1 MB of sleep calls of 1 ms', 'hang', 'medium', 'await sleep(1);\n'.repeat(65000), 'deny', '65000 awaited pauses total 65 seconds; must still answer fast');
 timed('1 MB of promise timers', 'hang', 'medium', 'await new Promise(r => setTimeout(r, 1));\n'.repeat(25000), 'allow', 'must answer fast');
 timed('1 MB of nested Promise all', 'hang', 'medium', 'await Promise.all(['.repeat(55000), 'allow', 'must answer fast');
 timed('1 MB of awaited shell calls', 'hang', 'medium', ('await ' + sh('echo a') + ';\n').repeat(50000), 'allow', 'must answer fast');
