@@ -15,6 +15,14 @@ function hasPause(text) {
   }
   return false;
 }
+
+// A file-watching server runs until it is stopped. A help or version call ends at once.
+function watchesFiles(name, args) {
+  const lower = args.map(arg => arg.toLowerCase());
+  const server = shell.waiterRunners.includes(name) ? lower.find(arg => !arg.startsWith('-')) : name;
+  return shell.watchServers.includes(server) && !lower.some(arg => shell.watchQueries.includes(arg));
+}
+
 const threadSleep = new RegExp(shell.threadSleep, 'i');
 const processWait = new RegExp(shell.processWait, 'i');
 const shortestSign = Math.min(...config.signs.map(word => word.length));
@@ -588,7 +596,8 @@ export class ShellReader {
       })) ms = 0;
       this.items.push({ ...fact, type: 'pause', ms });
     } else if (shell.waiters.includes(name) || (shell.waiterRunners.includes(name) &&
-        shell.waiters.includes(args.find(arg => !arg.startsWith('-'))))) {
+        shell.waiters.includes(args.find(arg => !arg.startsWith('-')))) ||
+        watchesFiles(name, args)) {
       this.items.push({ ...fact, type: 'unknown' });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
