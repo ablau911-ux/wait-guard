@@ -59,7 +59,8 @@
   "signs": [
     "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
-    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
+    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait",
+    "dev", "vite", "serve", "http-server", "http.server", "pause", "Read-Host", "less"
   ],
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
   "shapes": {
@@ -106,6 +107,21 @@
       { "tools": ["get-content", "gc"], "flagPattern": "^-wait(?::\\$true)?$" },
       { "tools": ["type", "cat"], "powershell": true, "flagPattern": "^-wait(?::\\$true)?$" }
     ],
+    "endless": {
+      "exempt": ["-h", "--help", "-v", "--version"],
+      "runners": { "npx": { "values": ["-p", "--package", "-c", "--call", "--cache", "--userconfig", "--registry", "--prefix", "-w", "--workspace"] } },
+      "commands": [
+        { "tools": ["npm", "pnpm", "yarn", "bun"], "prefix": ["run", "dev"] },
+        { "tools": ["pnpm", "yarn", "bun"], "prefix": ["dev"] },
+        { "tools": ["vite"], "without": ["build", "optimize"] },
+        { "tools": ["next"], "prefix": ["dev"] },
+        { "tools": ["python", "python3", "py"], "after": { "-m": "http.server" } },
+        { "tools": ["serve", "http-server"] },
+        { "tools": ["pause", "read-host"] },
+        { "tools": ["less"], "has": ["+f"] }
+      ],
+      "inline": { "node": { "pattern": "\\bsetInterval\\s*\\(", "unless": "\\bclearInterval\\b|\\bprocess\\.exit\\b|\\.unref\\s*\\(" } }
+    },
     "probe": ["ping", "ping6", "test-connection"],
     "countFlags": ["-n", "/n", "-c", "-count"],
     "msFlags": ["-m", "-milliseconds", "-ms"],
@@ -137,6 +153,7 @@
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
     "interpreters": { "python": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "php": "-r" },
+    "flagAliases": { "--eval": "-e" },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],

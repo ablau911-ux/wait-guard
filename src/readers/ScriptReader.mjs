@@ -730,18 +730,23 @@ export class ScriptReader {
     const end = pairs[open];
     if (!end || (!tool && w[open] !== '(' && w[open] !== tick)) return;
     if (!this.isAwaited(i, context)) return;
-    let arg, background = false;
+    let arg, background = false, deadline = Infinity;
     if (tool) {
       for (const [a, b] of this.parts(open + 1)) {
         const key = w[a].replace(/['"]/g, '');
         if (key === js.background && w[a + 2] === 'true') background = true;
         if (key === js.command) arg = [w[a + 1] === ':' ? a + 2 : a, b];
       }
+    } else if (w[open] === tick) {
+      arg = [open, end + 1];
     } else {
-      arg = w[open] === tick ? [open, end + 1] : this.parts(open)[0];
+      // $(command, ms) takes its limit as the second argument, like .timeout(ms).
+      const parts = this.parts(open);
+      arg = parts[0];
+      const ms = this.number(parts[1], context.values);
+      if (ms >= 0) deadline = ms;
     }
     if (!arg) return;
-    let deadline = Infinity;
     for (let j = end + 1; w[j] === '.' && pairs[j + 2] > j; j = pairs[j + 2] + 1) {
       if (w[j + 1] === js.timeout) {
         const ms = this.number(this.parts(j + 2)[0], context.values);

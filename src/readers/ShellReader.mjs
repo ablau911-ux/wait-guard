@@ -6,6 +6,10 @@ import { NumberReader } from './NumberReader.mjs';
 const { shell, waitMs } = config;
 const net = new Net();
 const watchPattern = new RegExp(shell.watchPattern);
+const endless = shell.endless;
+const codeText = /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\x60(?:\\.|[^\x60\\])*\x60?|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+const endlessCode = new Map(Object.entries(endless.inline).map(([interpreter, rule]) =>
+  [interpreter, { pattern: new RegExp(rule.pattern), unless: new RegExp(rule.unless) }]));
 
 // Piped text can contain a shell command or an interpreter call.
 function hasPause(text) {
@@ -27,6 +31,59 @@ const flags = Object.fromEntries(Object.entries(shell.commandFlags).map(([kind, 
 function executable(path) {
   const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
   return path.slice(start).toLowerCase().replace(/\.exe$/, '');
+}
+
+// The family of a program: python3.12 is python.
+function baseName(name) {
+  return /^([a-z]+)\d+(?:\.\d+)*$/.exec(name)?.[1] ?? name;
+}
+
+// A dev server, a static server or a prompt never ends by itself. Awaited in
+// the foreground it holds the turn until the shell's own limit, so it reads as
+// a follow: EndlessFollow denies it unless a deadline or the background ends it.
+function neverEnds(name, interpreter, args) {
+  if (Object.hasOwn(endless.runners, name)) {
+    // A runner starts the first word that is not one of its options. Only that
+    // word names the program: npx echo serve runs echo.
+    let start = 0;
+    while (args[start]?.startsWith('-')) {
+      const flag = args[start++];
+      if (flag === '--') break;
+      if (endless.runners[name].values.includes(flag)) start++;
+    }
+    if (start >= args.length) return false;
+    const program = executable(args[start]);
+    return neverEnds(program, baseName(program), args.slice(start + 1));
+  }
+  const rules = endless.commands.filter(rule => rule.tools.includes(name) || rule.tools.includes(interpreter));
+  if (!rules.length) return false;
+  const lower = args.map(arg => arg.toLowerCase());
+  // Help and version output end at once.
+  if (lower.some(arg => endless.exempt.includes(arg))) return false;
+  // prefix: the first words. after: the word right behind a flag (python -m
+  // unittest http.server runs unittest). has: a word anywhere.
+  return rules.some(rule =>
+    (!rule.prefix || rule.prefix.every((word, i) => lower[i] === word)) &&
+    (!rule.after || Object.entries(rule.after).every(([flag, word]) => {
+      const at = lower.indexOf(flag);
+      return at >= 0 && lower[at + 1] === word;
+    })) &&
+    (!rule.has || rule.has.every(word => lower.includes(word))) &&
+    !rule.without?.some(word => lower.includes(word)));
+}
+
+// Inline code that starts an interval and has nothing to stop it keeps the process alive.
+function neverEndingCode(interpreter, code) {
+  const rule = endlessCode.get(interpreter);
+  if (!rule) return false;
+  // Text inside a string or a comment is not a call.
+  const bare = code.replace(codeText, '""');
+  return rule.pattern.test(bare) && !rule.unless.test(bare);
+}
+
+// A long flag (node --eval) stands for the short one that the interpreters list names.
+function shortFlag(arg) {
+  return Object.hasOwn(shell.flagAliases, arg) ? shell.flagAliases[arg] : arg;
 }
 
 function rangeLength(first, last, step) {
@@ -528,7 +585,7 @@ export class ShellReader {
     if (!name || i > words.length) return;
     const posix = shell.posix.includes(name);
     const powershell = shell.powershell.includes(name);
-    const interpreter = /^([a-z]+)\d+(?:\.\d+)*$/.exec(name)?.[1] ?? name;
+    const interpreter = baseName(name);
     if (name === shell.wait) return true;
     const inline = Object.hasOwn(shell.interpreters, interpreter);
     const args = words.slice(i);
@@ -548,7 +605,9 @@ export class ShellReader {
       if (deadline < waitMs) this.cap(before, deadline, context);
       return;
     }
-    if (shell.evaluate.includes(name)) {
+    if (neverEnds(name, interpreter, args)) {
+      this.follow(fact, name, args);
+    } else if (shell.evaluate.includes(name)) {
       this.scan(args.join(' '), context, depth + 1);
     } else if (posix || powershell || name === shell.cmd) {
       const commandFlag = posix ? flags.posix : powershell ? flags.powershell : flags.cmd;
@@ -562,11 +621,12 @@ export class ShellReader {
       if (!script && hasPause(args.join(' '))) this.unread(text, context);
       this.scan(script, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
     } else if (inline) {
-      const flag = args.findIndex(arg => arg === shell.interpreters[interpreter] || arg === '<<<');
+      const flag = args.findIndex(arg => shortFlag(arg) === shell.interpreters[interpreter] || arg === '<<<');
       const code = flag >= 0 ? args[flag + 1] : docs.at(-1)?.body;
       if (code) {
         this.inline(code, { ...fact, text: flag >= 0 ? text : code }, interpreter);
         this.data ||= net.catch(code).length > 0;
+        if (neverEndingCode(interpreter, code)) this.follow(fact, name, args);
       }
     } else if (context.powershell && processWait.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
@@ -618,6 +678,11 @@ export class ShellReader {
       }
     }
     if (deadline < waitMs) this.cap(before, deadline, context);
+  }
+
+  // The item reads like tail -f, so EndlessFollow answers for it.
+  follow(fact, name, args) {
+    this.items.push({ ...fact, type: 'follow', name: [name, ...args.slice(0, 2)].join(' ').slice(0, config.previewChars) });
   }
 
   // Preserve argument boundaries for argv runners (especially sh -c).
