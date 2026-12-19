@@ -57,7 +57,7 @@
     }
   },
   "signs": [
-    "sleep", "Start-Sleep", "Thread.Sleep", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
+    "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
     "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
   ],
@@ -70,6 +70,7 @@
     "units": { "us": 0.001, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000 },
     "pauses": ["sleep", "start-sleep", "usleep", "choice", "timeout"],
     "threadSleep": "thread\\]::sleep$",
+    "processWait": "\\.waitforexit$",
     "inlineCalls": { "time.sleep": "s", "asyncio.sleep": "s", "usleep": "us", "sleep": "s", "settimeout": "ms" },
     "inlineTimer": "settimeout",
     "pauseUnits": { "usleep": "us" },

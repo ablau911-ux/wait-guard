@@ -16,6 +16,7 @@ function hasPause(text) {
   return false;
 }
 const threadSleep = new RegExp(shell.threadSleep, 'i');
+const processWait = new RegExp(shell.processWait, 'i');
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const longestHead = Math.max(...shell.loop.map(name => name.length), ...shell.pauses.map(name => name.length));
 const sequence = new RegExp(shell.sequence);
@@ -231,7 +232,7 @@ function* commands(source, powershell, onComment) {
     if (ch === '(' && ((words[0]?.length <= longestHead &&
         (shell.loop.includes(words[0].toLowerCase()) || shell.pauses.includes(words[0].toLowerCase()))) ||
         (powershell && (words[0] === 'if' || word === 'if')) ||
-        shell.loop.includes(word.toLowerCase()) || threadSleep.test(word))) {
+        shell.loop.includes(word.toLowerCase()) || threadSleep.test(word) || (powershell && processWait.test(word)))) {
       finish();
       const end = afterGroup(source, i, powershell);
       words.push(source.slice(i, end));
@@ -567,6 +568,8 @@ export class ShellReader {
         this.inline(code, { ...fact, text: flag >= 0 ? text : code }, interpreter);
         this.data ||= net.catch(code).length > 0;
       }
+    } else if (context.powershell && processWait.test(name)) {
+      this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (threadSleep.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {

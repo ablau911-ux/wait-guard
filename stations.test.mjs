@@ -388,6 +388,14 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
+// Issue #28: process waits use milliseconds; omitted/-1 means unbounded.
+check('PowerShell unbounded process wait', ps('$p.WaitForExit()'), 'block');
+check('PowerShell long process wait', ps('$worker.WaitForExit(60000)'), 'block');
+check('PowerShell process wait boundary', ps('$p.WaitForExit(30000)'), 'block');
+check('PowerShell nonblocking process check', ps('$p.WaitForExit(0)'), 'pass', 'ShortPause');
+check('PowerShell short process wait', ps('$p.WaitForExit(2000)'), 'pass', 'ShortPause');
+noNote('PowerShell process wait mentioned as data', ps("Write-Output '$p.WaitForExit()'"));
+
 // Issue #9 / D12: definitely bare, nonblocking pauses run side by side.
 check('forty bare 1-second pauses overlap', js('sleep(1000);'.repeat(40)), 'pass', 'ShortPause');
 check('bare pause overlaps awaited work', js('sleep(20000); await sleep(20000);'), 'pass', 'ShortPause');
