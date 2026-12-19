@@ -3,6 +3,7 @@
 // --explain prints one JSON object and nothing else: {kind, signs: [...], bin: 'pass'|'block'|'note', items: [{station, bin, text}]}.
 // A call that the net does not catch gives signs [] and items []. --explain never changes state.
 import { spawnSync } from 'node:child_process';
+import { ScriptReader } from './src/readers/ScriptReader.mjs';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -46,6 +47,27 @@ function uncaught(name, event) {
 check('inclusive fractional upper bound counts two iterations', js('for (let i = 0; i <= 1.5; i++) await sleep(10000);'), 'pass', 'ShortPause');
 check('inclusive fractional lower bound counts two iterations', js('for (let i = 2; i >= 0.5; i--) await sleep(10000);'), 'pass', 'ShortPause');
 check('inclusive fractional step counts three iterations', js('for (let i = 0; i <= 1; i += 0.5) await sleep(10000);'), 'block');
+// Counted loops with a fractional first, bound or step: the count is what JavaScript's own float arithmetic gives (issue #61), not a closed formula.
+// Known answers from running the plain loops: i<=0.6 +0.1 = 7, i<1 +0.1 = 11, 0.1<i<0.4 +0.1 = 3, 1>i>0.3 -0.1 = 8, 1>=i>=0.3 -0.1 = 8, i<=0.5 +0.1 = 6, 10>=i>=0 -2.5 = 5.
+check('float drift: i <= 0.6 step 0.1 runs 7 times (31.5 s)', js('for (let i = 0; i <= 0.6; i += 0.1) await sleep(4500);'), 'block', 'PauseInLoop');
+check('float drift: i < 1 step 0.1 runs 11 times (30.8 s)', js('for (let i = 0; i < 1; i += 0.1) await sleep(2800);'), 'block', 'PauseInLoop');
+check('float drift: i > 0.3 step -0.1 runs 8 times (32 s)', js('for (let i = 1; i > 0.3; i -= 0.1) await sleep(4000);'), 'block', 'PauseInLoop');
+check('float drift: i >= 0.3 step -0.1 runs 8 times (32 s)', js('for (let i = 1; i >= 0.3; i -= 0.1) await sleep(4000);'), 'block', 'PauseInLoop');
+check('float drift: 0.1 to 0.4 step 0.1 runs 3 times (27 s)', js('for (let i = 0.1; i < 0.4; i += 0.1) await sleep(9000);'), 'pass', 'ShortPause');
+check('float drift: i <= 0.5 step 0.1 runs 6 times (27 s)', js('for (let i = 0; i <= 0.5; i += 0.1) await sleep(4500);'), 'pass', 'ShortPause');
+check('float drift: fractional step down from an integer runs 5 times (30 s)', js('for (let i = 10; i >= 0; i -= 2.5) await sleep(6000);'), 'block', 'PauseInLoop');
+check('float drift: huge fractional loop is a block and stays fast', js('for (let i = 0; i < 1e12; i += 0.5) await sleep(1000);'), 'block', 'PauseInLoop');
+check('integer loop keeps its exact count: 9 times (29.7 s)', js('for (let i = 0; i < 9; i++) await sleep(3300);'), 'pass', 'ShortPause');
+check('integer loop with an empty range runs 0 times', js('for (let i = 5; i < 2; i++) await sleep(60000);'), 'pass');
+
+// Exhaustion must never restore a formula known to be inaccurate.
+const cappedReader = new ScriptReader();
+cappedReader.loopSteps = 2;
+if (!Number.isNaN(cappedReader.countFloatLoop(0, 1, 0.1, '<'))) fail('float cap returns unknown', 'expected NaN after two steps');
+else passed++;
+if (cappedReader.loopSteps !== 0) fail('float budget shared across loops', 'expected exhausted reader budget');
+else passed++;
+check('stalled fractional counter never terminates', js('for (let i = 1e16; i <= 1e16; i += 0.1) await sleep(1000);'), 'block', 'PauseInLoop');
 
 // ---- the net: no sign, no work
 uncaught('net: git status', sh('git status'));

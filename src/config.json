@@ -6,6 +6,7 @@
   "unknownLines": 20,
   "unknownBytes": 1048576,
   "maxHelperSteps": 180000,
+  "maxLoopSteps": 100000,
   "pollTool": "Poll",
   "scriptTool": "REPL",
   "pollSources": ["mcp__serena__", "mcp__gitea__"],

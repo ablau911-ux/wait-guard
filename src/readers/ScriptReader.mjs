@@ -103,6 +103,7 @@ export class ScriptReader {
     this.active = new Set();
     this.budget = config.maxExpansionChars;
     this.helperSteps = config.maxHelperSteps;
+    this.loopSteps = config.maxLoopSteps;
     this.helperChars = config.maxExpansionChars;
     this.arguments = new Map();
     this.numeric = new Map();
@@ -456,6 +457,22 @@ export class ScriptReader {
     return fn;
   }
 
+  // JavaScript adds the step to the counter again and again, so a fractional first, bound or step
+  // can run one time more or less than the closed formula says. Count with the same operations.
+  // Share the step budget across the read. Exhaustion leaves the count unknown.
+  countFloatLoop(first, bound, step, comparison) {
+    const up = comparison.startsWith('<');
+    const holds = { '<': i => i < bound, '<=': i => i <= bound, '>': i => i > bound, '>=': i => i >= bound }[comparison];
+    let count = 0;
+    for (let i = first; holds(i); i = up ? i + step : i - step) {
+      if (this.loopSteps <= 0) return NaN;
+      this.loopSteps--;
+      count++;
+      if ((up ? i + step : i - step) === i) return Infinity;
+    }
+    return count;
+  }
+
   loop(i, context) {
     const { words: w, pairs, ends } = this;
     const isDo = w[i] === 'do';
@@ -512,6 +529,10 @@ export class ScriptReader {
           const distance = up ? bound - first : first - bound;
           times = Math.max(0, comparison.endsWith('=')
             ? Math.floor(distance / step) + 1 : Math.ceil(distance / step));
+          const numbers = [first, bound, step];
+          if (numbers.every(Number.isFinite) && !numbers.every(Number.isInteger)) {
+            times = this.countFloatLoop(first, bound, step, comparison);
+          }
         }
       } else if (w[list] === 'of') {
         const [array, end] = this.initializer(list + 1, close);
