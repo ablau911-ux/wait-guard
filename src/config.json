@@ -22,6 +22,7 @@
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],
+  "backgroundValues": [true, "true"],
   "clock": {
     "tools": [
       "REPL", "Bash", "PowerShell", "mcp__serena__execute_shell_command",

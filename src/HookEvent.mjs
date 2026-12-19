@@ -34,7 +34,7 @@ export class HookEvent {
     } else if (config.shellTools.includes(tool)) {
       this.kind = 'shell';
       if (typeof input?.command === 'string') this.text = input.command;
-      this.background = input?.run_in_background === true;
+      this.background = config.backgroundValues.includes(input?.run_in_background);
     }
     if (this.text.length > config.maxSourceChars) this.text = '';
   }

@@ -55,6 +55,11 @@ uncaught('net: a file read', sh('cat notes.txt', 'mcp__serena__execute_shell_com
 
 // ---- shell belt
 check('BackgroundJob: flag', sh('sleep 300', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+check('BackgroundJob: flag given as the string true', sh('sleep 300', 'Bash', { run_in_background: 'true' }), 'pass', 'BackgroundJob');
+check('BackgroundJob: PowerShell flag given as the string true', sh('Start-Sleep 300', 'PowerShell', { run_in_background: 'true' }), 'pass', 'BackgroundJob');
+check('LongPause: flag given as the string false is foreground', sh('sleep 300', 'Bash', { run_in_background: 'false' }), 'block', 'LongPause');
+check('LongPause: flag given as the number 1 is foreground', sh('sleep 300', 'Bash', { run_in_background: 1 }), 'block', 'LongPause');
+check('LongPause: flag given as the string TRUE is foreground', sh('sleep 300', 'Bash', { run_in_background: 'TRUE' }), 'block', 'LongPause');
 check('BackgroundJob: trailing ampersand', sh('sleep 60 &'), 'pass', 'BackgroundJob');
 check('BackgroundJob: subshell', sh('(sleep 120; touch /tmp/ready) &'), 'pass', 'BackgroundJob');
 check('BackgroundJob: bash c with redirect', sh("bash -c 'sleep 300; touch /tmp/ready' > /dev/null 2>&1 &"), 'pass', 'BackgroundJob');
