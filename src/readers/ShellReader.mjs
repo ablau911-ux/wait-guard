@@ -672,6 +672,11 @@ export class ShellReader {
     const stack = [];
     const ranges = [];
     let lineEnd = -1;
+    let deferredIndent = -1;
+    const names = new Map();
+    if (interpreter === shell.python) {
+      for (const [name] of code.matchAll(/[a-z_]\w*/gi)) names.set(name, (names.get(name) ?? 0) + 1);
+    }
     let pending, argument;
     const emit = (name, value) => {
       const ms = value === undefined ? NaN : NumberReader.parse(value) * shell.units[shell.inlineCalls[name]];
@@ -689,21 +694,28 @@ export class ShellReader {
         lineEnd = code.indexOf('\n', match.index);
         if (lineEnd < 0) lineEnd = code.length;
         while (ranges.length && ranges.at(-1).indent >= indent) ranges.pop();
-        const header = rangeHeader.exec(code.slice(match.index, lineEnd));
+        if (deferredIndent >= 0 && indent <= deferredIndent) deferredIndent = -1;
+        const line = code.slice(match.index, lineEnd);
+        // Skip only an unreferenced, undecorated definition with no defaults.
+        // References (including aliases) keep the conservative scan.
+        const definition = /^def\s+([a-z_]\w*)\s*\(\s*\)\s*:/.exec(line);
+        if (definition && names.get(definition[1]) === 1 && !code.includes('@')) deferredIndent = indent;
+        const header = rangeHeader.exec(line);
         if (header) {
           const args = header[1].split(',').map(arg => NumberReader.parse(arg.trim()));
           const [start, stop, step = 1] = args.length === 1 ? [0, args[0]] : args;
           const times = step ? Math.max(0, Math.ceil((stop - start) / step)) : NaN;
           ranges.push({ indent, count: times * (ranges.at(-1)?.count ?? fact.count) });
+        } else if (/^while\s+.+:/.test(line)) {
+          ranges.push({ indent, count: /^while\s+(?:False|0)\s*:/.test(line) ? 0 : NaN });
         }
       }
+      if (deferredIndent >= 0) continue;
       const frame = stack.at(-1);
       if (frame?.argument) {
-        if (interpreter === shell.python) {
-          // A nested pause makes the outer length unknown. Only the innermost
-          // argument needs tokens, so no two calls rescan the same expression.
-          argument = { frame, item: emit(frame.name), words: [] };
-        } else emit(frame.name, token);
+        // A nested pause makes the outer length unknown. Only the innermost
+        // argument needs tokens, so no two calls rescan the same expression.
+        argument = { frame, item: emit(frame.name), words: [] };
         frame.argument = false;
       }
       if (argument) {
