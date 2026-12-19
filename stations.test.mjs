@@ -109,6 +109,30 @@ check('MentionOnly: after a regex with a quote', js("const t = x.replace(/\"/g, 
 check('MentionOnly: a comment', js('// sleep(60000) would be wrong here\nlog(1)'), 'pass', 'MentionOnly');
 
 check('TimerAsLimit: race with real work', js('const r = await Promise.race([build(), sleep(60000)]); log(r)'), 'pass', 'TimerAsLimit');
+// A timeout guard written as one awaited promise limits real work like the race above: the timer only rejects and something else settles the promise.
+check('TimerAsLimit: promise whose timer rejects and work resolves', js('await new Promise((resolve, reject) => {\n  const t = setTimeout(() => reject(new Error("timeout")), 60000);\n  work().then(r => { clearTimeout(t); resolve(r) });\n})'), 'pass', 'TimerAsLimit');
+check('TimerAsLimit: promise with reject as the timer callback', js('await new Promise((resolve, reject) => { const t = setTimeout(reject, 60000); work().then(resolve, reject).finally(() => clearTimeout(t)); })'), 'pass', 'TimerAsLimit');
+check('TimerAsLimit: fetch with a 45 s timeout', js("const data = await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('fetch timed out')), 45000); fetch(url).then(r => r.json()).then(j => { clearTimeout(timer); resolve(j); }).catch(reject); });"), 'pass', 'TimerAsLimit');
+check('LongPause: a promise whose timer resolves', js('await new Promise(r => setTimeout(r, 60000))'), 'block', 'LongPause');
+check('LongPause: a promise only a rejecting timer settles', js("await new Promise((_, reject) => setTimeout(() => reject(new Error('t')), 60000))"), 'block', 'LongPause');
+check('LongPause: the other way to settle is a 45 s timer', js("await new Promise((resolve, reject) => { setTimeout(() => reject(new Error('t')), 60000); setTimeout(resolve, 45000); })"), 'block', 'LongPause');
+check('LongPause: a resolving timer beside a rejecting one', js('await new Promise((resolve, reject) => { setTimeout(resolve, 60000); work().catch(reject); })'), 'block', 'LongPause');
+
+check("issue #8: poll plus timeout", js("await new Promise((resolve, reject) => { setTimeout(() => reject(new Error('timeout')), 60000); const h = setInterval(() => { if (ready()) { clearInterval(h); resolve(); } }, 1000); })"), 'block');
+check("issue #8: reject only braced", js("await new Promise((resolve, reject) => { setTimeout(reject, 60000); })"), 'block', 'LongPause');
+check("issue #8: event listener", js("await new Promise((resolve, reject) => { emitter.once('done', resolve); setTimeout(reject, 60000); })"), 'pass', 'TimerAsLimit');
+check("issue #8: async arrow executor", js("await new Promise(async (resolve, reject) => { work().then(resolve, reject); setTimeout(reject, 60000); })"), 'pass', 'TimerAsLimit');
+check("issue #8: async function executor", js("await new Promise(async function(resolve, reject) { work().then(resolve, reject); setTimeout(reject, 60000); })"), 'pass', 'TimerAsLimit');
+check("issue #8: property resolve", js("await new Promise((resolve, reject) => { Promise.resolve(1); setTimeout(reject, 60000); })"), 'block', 'LongPause');
+check("issue #8: unused resolver", js("await new Promise((resolve, reject) => { const unused = resolve; setTimeout(reject, 60000); })"), 'block', 'LongPause');
+check("issue #8: uncalled resolver", js("await new Promise((resolve, reject) => { const unused = () => resolve(); setTimeout(reject, 60000); })"), 'block', 'LongPause');
+check("issue #8: nested resolver shadow", js("await new Promise((resolve, reject) => { new Promise((resolve) => { work().then(resolve); }); setTimeout(reject, 60000); })"), 'block', 'LongPause');
+check("issue #8: reject property only", js("await new Promise((resolve, reject) => { work().then(resolve); setTimeout(() => Promise.reject('t'), 60000); })"), 'block', 'LongPause');
+check("issue #8: unused reject", js("await new Promise((resolve, reject) => { work().then(resolve); setTimeout(() => { const unused = reject; }, 60000); })"), 'block', 'LongPause');
+check("issue #8: expression executor unchanged", js("await new Promise(resolve => setTimeout(resolve, 60000))"), 'block', 'LongPause');
+check("issue #8: REPL detached timer unchanged", js("setTimeout(run, 60000)"), 'pass');
+check("issue #8: REPL sleep unchanged", js("await sleep(60000)"), 'block', 'LongPause');
+check('issue #8: Bash process timer unchanged', sh('node -e "setTimeout(run, 60000)"'), 'block', 'LongPause');
 
 check('LongInterval: 10 s', js('setInterval(check, 10000)'), 'block', 'LongInterval');
 check('LongInterval: 1e4', js('setInterval(check, 1e4)'), 'block', 'LongInterval');
