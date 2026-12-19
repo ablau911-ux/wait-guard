@@ -387,6 +387,13 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
+// Issue #21: PowerShell pipes may prefix JSON with a byte order mark.
+for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sleep 0.001', 'allow'], ['echo sleep', 'allow']]) {
+  const r = spawnSync(process.execPath, [HOOK], { input: '\ufeff' + JSON.stringify(sh(command)), encoding: 'utf8', timeout: 5000, env: { ...process.env, WAIT_GUARD_STATE_DIR: shared } });
+  const decision = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision : 'allow';
+  if (r.status === 0 && decision === want) passed++; else fail('BOM event: ' + command, decision + ', want ' + want);
+}
+
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));

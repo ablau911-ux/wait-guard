@@ -22,7 +22,7 @@ async function run() {
   let input = '';
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) input += chunk;
-  const raw = JSON.parse(input);
+  const raw = JSON.parse(input.replace(/^\ufeff/, ''));
   const { config, HookEvent, ScriptLog } = await import('./src/HookEvent.mjs');
   if (codex) {
     if (raw.hook_event_name !== 'PreToolUse') return;
