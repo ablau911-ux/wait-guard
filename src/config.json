@@ -61,7 +61,7 @@
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
     "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
   ],
-  "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
+  "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS|\\bfor\\s*\\(\\s*;\\s*;\\s*\\)|\\bwhile\\s*\\(\\s*\\$?(?:true|1)\\s*\\)|\\}\\s*(?:until|while)\\s*\\(",
   "shapes": {
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
     "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+"
@@ -141,6 +141,7 @@
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],
     "tests": [":", "true", "false", "test", "[", "[[", "test-path", "$true", "$false"],
+    "checks": ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "get-process", "get-service", "get-item", "get-childitem", "test-netconnection", "pgrep", "nc"],
     "data": ["echo", "printf", "cat", "git", "rg", "grep", "sed", "ls", "man", "which", "cd", "dir", "copy", "type", "get-help", "select-string", "write-output", "write-host", "set-content", "get-command"]
   },
   "script": {
@@ -163,6 +164,11 @@
     "globals": ["self", "globalThis"],
     "regexBefore": ["(", "[", "{", ",", "=", "=>", ":", ";", "?", "!", "&", "|", "+", "-", "*", "%", "~", "<", ">", "return", "throw", "case", "await", "yield", "typeof", "void", "delete", "in", "of", "else", "do"],
     "clock": ["Date", "performance", "hrtime"],
-    "declarations": ["const", "let", "var"]
+    "declarations": ["const", "let", "var"],
+    "probes": ["fetch", "exists", "existsSync", "stat", "statSync", "access", "accessSync", "running"],
+    "counters": ["++", "--", "+=", "-="],
+    "forever": ["true", "1"],
+    "exits": ["break", "return", "throw"],
+    "blocks": ["{", "try", "switch", "else", "do", "for", "while", "function", "async", "class"]
   }
 }

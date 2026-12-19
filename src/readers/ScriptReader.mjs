@@ -104,6 +104,7 @@ export class ScriptReader {
     this.budget = config.maxExpansionChars;
     this.helperSteps = config.maxHelperSteps;
     this.helperChars = config.maxExpansionChars;
+    this.pollSteps = config.maxExpansionChars;
     this.arguments = new Map();
     this.numeric = new Map();
     this.numericStrings = new Map();
@@ -467,23 +468,32 @@ export class ScriptReader {
     let end = braced ? pairs[body] + 1 : ends[body];
     if (w[body] === 'if' && w[end + 1] === 'else') end = ends[end + 2];
     if (!(end >= body)) return;
+    // The tokens that decide whether another round runs, when the header has them.
+    let repeatIf;
     if (isDo) {
       const trailing = w[end] === ';' ? end + 1 : end;
-      if (w[trailing] === 'while') this.trailing.add(trailing);
-    }
+      if (w[trailing] === 'while') {
+        this.trailing.add(trailing);
+        if (pairs[trailing + 1] > trailing + 1) repeatIf = [trailing + 2, pairs[trailing + 1]];
+      }
+    } else if (w[i] === 'while') repeatIf = [open + 1, pairs[open]];
 
     let times = NaN;
     let spin = true;
     let commands;
     if (w[i] === 'for') {
       const close = pairs[open];
-      let list, lastSemi;
+      let list, firstSemi, lastSemi;
       for (let k = open + 1; k < close; k++) {
         if (pairs[k] > k) k = pairs[k];
         else if (w[k] === 'of' || w[k] === 'in') list = k;
-        else if (w[k] === ';') lastSemi = k;
+        else if (w[k] === ';') {
+          firstSemi ??= k;
+          lastSemi = k;
+        }
       }
       spin = list === undefined && (lastSemi === undefined || lastSemi + 1 === close);
+      if (spin && firstSemi !== undefined) repeatIf = [firstSemi + 1, lastSemi];
       const start = open + (js.declarations.includes(w[open + 1]) ? 2 : 1);
       const index = w[start];
       // A boolean guard joined with && can only shorten the counted loop.
@@ -531,8 +541,104 @@ export class ScriptReader {
       clock = w[pairs[condition] + 1] === 'break' && this.clocks &&
         this.clocks[pairs[condition]] > this.clocks[condition];
     }
-    if (spin && (empty || clock)) this.items.push({ type: 'busy', text: this.text(i, end) });
-    return { end, loop: true, count: times * context.count, commands };
+    const busy = spin && (empty || clock);
+    if (busy) this.items.push({ type: 'busy', text: this.text(i, end) });
+    // A loop that only probes is judged when its scope closes, once its
+    // body has shown whether it pauses.
+    const poll = !busy && spin && repeatIf && this.polls(repeatIf, braced ? body + 1 : body, braced ? end - 1 : end)
+      ? { text: this.text(i, end), from: this.items.length } : undefined;
+    return { end, loop: true, count: times * context.count, commands, poll };
+  }
+
+  // A probe asks about something outside the script: a shell command, a
+  // tool call, or one of the calls named in the config.
+  isProbe(i) {
+    const w = this.words;
+    if (w[i] === '$') return w[i + 1] === tick || w[i + 1] === '(';
+    if (w[i] === js.tools) return w[i + 1] === '.';
+    return js.probes.includes(w[i]) && w[i + 1] === '(';
+  }
+
+  some(start, end, test) {
+    for (let i = start; i < end; i++) if (test(i)) return true;
+    return false;
+  }
+
+  // The `=` of an assignment or declaration at the top level of a statement.
+  assignment(start, end) {
+    const { words: w, pairs } = this;
+    for (let i = start; i < end; i++) {
+      if (pairs[i] > i) i = pairs[i];
+      else if (w[i] === '=' && w[i - 1] !== '=' && w[i - 1] !== '!' && w[i + 1] !== '=') return i;
+    }
+    return -1;
+  }
+
+  // A poll runs probes again and again with no pause until one answers.
+  // Its header never ends the loop alone: it is endless, or it tests what
+  // the loop read. Each statement of the body probes, derives from a probe
+  // or leaves on a test. Nothing counts and nothing else is done, so a
+  // bounded loop of work and a loop over a list are never polls.
+  polls([from, to], start, end) {
+    const { words: w, pairs, ends } = this;
+    // Its own budget: a poll check must never use up what the shell
+    // commands and numbers of the script still need to be read.
+    if ((this.pollSteps -= to - from) < 0) return false;
+    const counts = i => js.counters.includes(w[i]);
+    if (this.some(from, to, counts)) return false;
+    const probe = i => this.isProbe(i);
+    const names = new Set();
+    const seen = new Set();
+    let probes = false;
+    for (let s = start; s < end;) {
+      if (w[s] === ';') {
+        s++;
+        continue;
+      }
+      // A block or a label is more than one probe: leave it to the other readers.
+      if (js.blocks.includes(w[s]) || w[s + 1] === ':') return false;
+      let stop = Math.min(ends[s], end);
+      if (stop <= s) return false;
+      const leaves = w[s] === 'if' && w[s + 1] === '(' && pairs[s + 1] > s + 1;
+      const then = leaves ? pairs[s + 1] + 1 : -1;
+      const braced = w[then] === '{';
+      if (braced) stop = Math.min(pairs[then] + 1, end);
+      // Each statement is read once, so the whole check stays linear.
+      if ((this.pollSteps -= stop - s) < 0 || this.some(s, stop, counts)) return false;
+      if (leaves) {
+        // Leaving on a test: `if (...) break`, with or without braces.
+        if (!js.exits.includes(w[braced ? then + 1 : then])) return false;
+        probes ||= this.some(s, pairs[s + 1], probe);
+      } else {
+        const equals = this.assignment(s, stop);
+        const probed = this.some(s, stop, probe);
+        const derived = equals >= 0 && this.some(equals + 1, stop, i => names.has(w[i]));
+        if (!probed && !derived) return false;
+        probes ||= probed;
+        if (equals >= 0) {
+          // Updating an input of an earlier probe advances the work (pagination,
+          // queue position, etc.) rather than asking the same question again.
+          if (seen.has(w[equals - 1])) return false;
+          // `a =` or `{ a, b } =`: every name this statement sets.
+          const open = pairs[equals - 1] < equals - 1 ? pairs[equals - 1] : equals - 2;
+          for (let k = open + 1; k < equals; k++) if (identifier.test(w[k])) names.add(w[k]);
+        }
+      }
+      for (let k = s; k < stop; k++) seen.add(w[k]);
+      s = stop;
+    }
+    const asks = this.some(from, to, probe);
+    const endless = from === to || (to === from + 1 && js.forever.includes(w[from]));
+    return (probes || asks) && (endless || asks || this.some(from, to, i => names.has(w[i])));
+  }
+
+  // Close a scope. A poll with nothing else read inside it is a busy loop:
+  // a pause, or any wait item but a bare mention, leaves it to the pause stations.
+  leave({ parent, poll }) {
+    if (poll && this.items.slice(poll.from).every(item => item.type === 'mention')) {
+      this.items.push({ type: 'busy', text: poll.text });
+    }
+    return parent;
   }
 
   isAwaited(i, context) {
@@ -782,7 +888,7 @@ export class ScriptReader {
     const groups = new Map();
     for (let i = start; i < end; i++) {
       if (this.active.size && --this.helperSteps < 0) return this.unread(i, end);
-      while (scopes.length && scopes.at(-1).end <= i) context = scopes.pop().parent;
+      while (scopes.length && scopes.at(-1).end <= i) context = this.leave(scopes.pop());
       const member = this.members.get(i);
       if (member) {
         // A helper may run several times. Each invocation has its own joins.
@@ -807,9 +913,10 @@ export class ScriptReader {
       if (scope?.skip) {
         i = scope.end;
       } else if (scope?.end > i) {
-        scopes.push({ end: scope.end, parent: context });
+        scopes.push({ end: scope.end, parent: context, poll: scope.poll });
         context = { ...context, ...scope };
       }
     }
+    while (scopes.length) this.leave(scopes.pop());
   }
 }
