@@ -1,0 +1,70 @@
+# Installation and operation
+
+Wait-guard is a Node.js ES module with no package installation step. Keep `wait-guard.mjs` beside `src/`. Install a stable copy, register a synchronous hook, and inspect the exact command in the host before enabling it. The hook reads a JSON event from standard input and writes either a denial JSON object or nothing.
+
+## Claude Code
+
+Add a `PreToolUse` command hook for shell and script tools, plus end hooks for script tracking. Replace the path with the stable installed location:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__execute_shell_command",
+      "hooks": [{
+        "type": "command",
+        "command": "node /absolute/path/wait-guard.mjs"
+      }]
+    }],
+    "PostToolUse": [{
+      "matcher": "REPL",
+      "hooks": [{
+        "type": "command",
+        "command": "node /absolute/path/wait-guard.mjs"
+      }]
+    }],
+    "PostToolUseFailure": [{
+      "matcher": "REPL",
+      "hooks": [{
+        "type": "command",
+        "command": "node /absolute/path/wait-guard.mjs"
+      }]
+    }]
+  }
+}
+```
+
+The script log pairs start/end events by tool-use ID. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
+
+## Codex CLI
+
+Enable Codex hooks and register a synchronous `PreToolUse` command in `hooks.json`. The matcher's exact names depend on the tool namespaces exposed by the host. This example matches the names observed in the current installation:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Bash|mcp__context[-_]mode__ctx_(execute|batch)|mcp__serena__execute_shell_command|mcp__synapse__shell|mcp__ide__executeCode|mcp__node_repl__js)$",
+      "hooks": [{
+        "type": "command",
+        "command": "node \"/absolute/path/wait-guard.mjs\" --codex --powershell",
+        "timeout": 5
+      }]
+    }]
+  }
+}
+```
+
+Use `--powershell` only when Codex's unified shell tool actually runs PowerShell. Matchers only cover named tools. A tool outside the matcher receives no pre-hook. Codex does not send another pre-hook when collecting an existing command with `write_stdin`, so repeated collection is outside this hook's enforcement.
+
+**Observed on Adam's PC, 2026-12-19:** Codex reports `hooks` enabled; `C:\Users\Adam\.codex\hooks.json` registers an installed copy at versioned path `2f3c240`. Direct synthetic invocations of both the source and installed copy denied a 45-second foreground pause. A live host denial was not measured in this review; registration and direct invocation alone do not prove enforcement.
+
+## Safe rollout
+
+1. Run the known-answer and station suites in [Verification](VERIFICATION.md).
+2. Invoke the hook directly with a synthetic foreground pause and a short legitimate pause. Check the returned decision, exit code, and timing.
+3. Inspect the host's hook registration and confirm the exact command is trusted and enabled.
+4. Observe a real host pre-tool event with a harmless synthetic input. Check both a denial and an allowed ordinary command. Do not test by launching an actual 30-second foreground sleep.
+5. Keep a rollback path: disable the single wait-guard hook entry. Do not alter the installed Claude hook while validating Codex.
+
+The hook intentionally fails open on malformed input or its own errors. A direct response containing `permissionDecision: "deny"` is evidence of the adapter decision, not evidence that every host tool is covered.
