@@ -587,6 +587,9 @@ export class ShellReader {
           !Object.hasOwn(shell.units, literal[1].toLowerCase());
       })) ms = 0;
       this.items.push({ ...fact, type: 'pause', ms });
+    } else if (shell.waiters.includes(name) || (shell.waiterRunners.includes(name) &&
+        shell.waiters.includes(args.find(arg => !arg.startsWith('-'))))) {
+      this.items.push({ ...fact, type: 'unknown' });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
       const timeout = Object.hasOwn(shell.timedWait, name) ? lower.indexOf(shell.timedWait[name]) : -1;

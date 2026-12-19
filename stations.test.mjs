@@ -388,6 +388,14 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   check('Poll: side by side pauses count once', js('await Promise.all([sleep(20000), sleep(20000)])'), 'pass', 'ShortPause', T0, dir);
 }
 
+// Issue #27: known readiness utilities deserve a note when length is unknown.
+check('npx readiness waiter is noted', sh('npx wait-on http://127.0.0.1:3000'), 'note', 'UnknownBin');
+check('direct port waiter is noted', sh('wait-port 127.0.0.1:3000'), 'note', 'UnknownBin');
+check('npx flags before waiter are supported', sh('npx --yes wait-for-it 127.0.0.1:3000'), 'note', 'UnknownBin');
+noNote('installing waiter package is ordinary work', sh('npm install wait-on'));
+noNote('mentioning waiter is data', sh('echo wait-on'));
+check('background waiter passes', sh('wait-port 127.0.0.1:3000', 'Bash', {run_in_background: true}), 'pass', 'BackgroundJob');
+
 // Issue #28: process waits use milliseconds; omitted/-1 means unbounded.
 check('PowerShell unbounded process wait', ps('$p.WaitForExit()'), 'block');
 check('PowerShell long process wait', ps('$worker.WaitForExit(60000)'), 'block');

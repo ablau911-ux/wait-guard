@@ -112,6 +112,8 @@
     "secondFlags": ["-s", "-seconds", "/t", "-t"],
     "forever": ["watch", "waitfor", "wait-job", "wait-process", "inotifywait"],
     "wait": "wait",
+    "waiters": ["wait-on", "wait-port", "wait-for-it"],
+    "waiterRunners": ["npx"],
     "timedWait": { "wait-process": "-timeout" },
     "foreverFlags": ["-t", "/t", "-continuous"],
     "wrappers": {
