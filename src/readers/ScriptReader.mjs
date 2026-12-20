@@ -4,6 +4,7 @@ import { NumberReader } from './NumberReader.mjs';
 import { ShellReader } from './ShellReader.mjs';
 
 const js = config.script;
+const heartbeatCalls = new Set(config.heartbeatCalls);
 const net = new Net();
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const mentionsSign = text => text.length >= shortestSign && net.catch(text).length > 0;
@@ -111,12 +112,20 @@ export class ScriptReader {
     this.trailing = new Set();
     this.unreadEnds = [];
     this.shellRead = false;
+    this.intervals = [];
+    this.workSeen = 0;
+    this.bareSeen = 0;
+    this.heartbeatSteps = config.maxHelperSteps;
     try {
       this.collect();
       this.walk(0, this.words.length, { count: 1, loop: false, values: this.constants });
     } catch {
       this.unread(0);
     }
+    // A script the reader could not fully read gives no heartbeat. Neither does
+    // a script run as its own process: an interval that is never cleared keeps
+    // that process alive, so the plain interval policy stays in force there.
+    if (!this.processTimers && !this.unreadEnds.length) this.heartbeats();
     // Merge overlapping unread ranges before scanning. Many invocations
     // can exhaust the budget at the same helper or inside nested helpers.
     for (let i = 0; i < this.unreadEnds.length; i++) {
@@ -360,7 +369,8 @@ export class ScriptReader {
 
     // A race member or clock test can contain another complete one.
     // Index their contents once so each range query costs constant time.
-    if (w.some(word => js.race.includes(word) || js.clock.includes(word))) {
+    // An interval asks the same question of the call the script awaits.
+    if (w.some(word => js.race.includes(word) || js.clock.includes(word) || word === js.interval)) {
       this.timers = new Uint32Array(w.length + 1);
       this.clocks = new Uint32Array(w.length + 1);
       this.awaits = new Uint32Array(w.length + 1);
@@ -925,7 +935,8 @@ export class ScriptReader {
       if (Number.isFinite(count)) count = count === 0 ? 0 : 1;
     }
     // A callback that directly resolves the executor is a bounded timer.
-    let [a, b] = this.parts(open)[0] ?? [];
+    const callback = this.parts(open)[0];
+    let [a, b] = callback ?? [];
     if (w[a] === 'async') a++;
     if (w[a] === '(' && w[pairs[a] + 1] === '=>') a = pairs[a] + 2;
     else if (w[a + 1] === '=>') a += 2;
@@ -939,8 +950,124 @@ export class ScriptReader {
       !js.atomic.includes(name) && !processTimer &&
       (i === 0 || [';', '{', '}'].includes(w[i - 1])) &&
       (pairs[open] + 1 === w.length || [';', '}'].includes(w[pairs[open] + 1]));
-    this.items.push({ type, count, loop, limit, branch, unawaited, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
-    if (processTimer) return { end: pairs[open], branch, count };
+    const item = { type, count, loop, limit, branch, unawaited, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) };
+    this.items.push(item);
+    if (type === 'interval') this.intervals.push({ item, index: this.items.length - 1, callback });
+    // Awaits inside a timer callback are not the script's own awaits.
+    if (processTimer) return { end: pairs[open], branch, count, inTimer: true };
+    if (type === 'interval' || name === js.timer) return { end: pairs[open], inTimer: true };
+  }
+
+  // A heartbeat reports progress while the script waits for real work. It is
+  // not part of an awaited promise, its callback only reports (see quiet), and
+  // after it starts the script awaits a call that is real work and nothing that
+  // is not a call. Any other interval keeps the plain interval policy.
+  heartbeats() {
+    try {
+      for (const { item, index, callback } of this.intervals) {
+        item.heartbeat = !item.promise && index < this.workSeen && index >= this.bareSeen && this.quiet(callback);
+      }
+    } catch {
+      // An interval the reader cannot judge is not a heartbeat.
+    }
+  }
+
+  // The walk meets awaits in running order, so the count of items seen so far
+  // tells which intervals had already started. Awaits inside a timer callback
+  // belong to that callback, not to the script.
+  awaiting(i, context) {
+    if (!this.intervals.length || context.inTimer || !this.timers) return;
+    const call = this.awaitedCall(i);
+    // Awaiting anything but a call (await p, await obj.done) may await what an
+    // interval settles, so no interval started before it is a heartbeat.
+    if (!call) this.bareSeen = this.items.length;
+    // Real work is an awaited call with no pause or timer anywhere inside it,
+    // made once rather than in a loop.
+    else if (!context.loop && this.timers[call[0]] === this.timers[call[1]]) this.workSeen = this.items.length;
+  }
+
+  // The tokens [first, end) of the call an await waits for. Nothing when the
+  // operand is not a call: a name, a member, or a promise built in place.
+  awaitedCall(i) {
+    const { words: w, pairs } = this;
+    let k = i + 1;
+    while (w[k] === '(') k++;
+    if (w[k] === 'new' || !identifier.test(w[k] ?? '')) return;
+    const from = k;
+    while ((w[k + 1] === '.' || w[k + 1] === '?.') && identifier.test(w[k + 2] ?? '')) k += 2;
+    const open = k + 1;
+    if (!(pairs[open] > open) || (w[open] !== '(' && w[open] !== tick)) return;
+    return [from, pairs[open] + 1];
+  }
+
+  // True when the interval callback only reports progress: every call in it is
+  // on the allow list, and it assigns no name declared outside it. A callback
+  // the reader cannot see into is not quiet.
+  quiet(callback) {
+    if (!callback) return false;
+    const { words: w, pairs } = this;
+    let [a, b] = callback;
+    if (w[a] === 'async') a++;
+    const inline = w[a] === 'function' || w[a + 1] === '=>' || (w[a] === '(' && w[pairs[a] + 1] === '=>');
+    if (inline) return this.reports(callback[0], b);
+    const fn = b === a + 1 ? this.functions.get(w[a]) : undefined;
+    return !!fn && (fn.quiet ??= this.reports(fn.start, fn.end));
+  }
+
+  // The scan is bounded: running out of steps means not quiet.
+  reports(start, end) {
+    const { words: w, pairs } = this;
+    const declared = new Set();
+    for (let k = start; k < end; k++) {
+      if (--this.heartbeatSteps < 0) return false;
+      const word = w[k];
+      if (js.declarations.includes(word)) {
+        declared.add(w[k + 1]);
+      } else if (word === '(' || (word === tick && pairs[k] > k)) {
+        if (this.calls(k) && !this.listed(k)) return false;
+      } else if (['++', '--', '+=', '-='].includes(word) ||
+          (word === '=' && w[k - 1] !== '=' && w[k - 1] !== '!' && w[k + 1] !== '=')) {
+        if (!declared.has(this.target(k))) return false;
+      }
+    }
+    return true;
+  }
+
+  // A name that is not a keyword with a group or a condition after it.
+  isName(word) {
+    return identifier.test(word ?? '') && !js.regexBefore.includes(word) && !js.controls.includes(word);
+  }
+
+  // The bracket or template at k is a call when a name or a value comes before it.
+  calls(k) {
+    const prev = this.words[k - 1];
+    return prev === ')' || prev === ']' || prev === '}' || prev === '?.' || this.isName(prev);
+  }
+
+  // First token of the dotted name that ends at end, such as a.b.c.
+  chainStart(end) {
+    const { words: w } = this;
+    let j = end;
+    while ((w[j - 1] === '.' || w[j - 1] === '?.') && identifier.test(w[j - 2] ?? '')) j -= 2;
+    return j;
+  }
+
+  // A call is listed by its dotted path, or by its last name for a bare entry
+  // such as log or toFixed. A call on a value, such as f()(), is never listed.
+  listed(k) {
+    const { words: w } = this;
+    if (!this.isName(w[k - 1])) return false;
+    const path = w.slice(this.chainStart(k - 1), k).join('').replaceAll('?.', '.');
+    return heartbeatCalls.has(path) || heartbeatCalls.has(w[k - 1]);
+  }
+
+  // The name the operator at k writes to: the root of the target before it, or
+  // the name after a prefix ++ or --. Nothing when the target is not a plain name.
+  target(k) {
+    const { words: w } = this;
+    if (!this.isName(w[k - 1])) return (w[k] === '++' || w[k] === '--') && this.isName(w[k + 1]) ? w[k + 1] : undefined;
+    const j = this.chainStart(k - 1);
+    return w[j - 1] === '.' || w[j - 1] === '?.' ? undefined : w[j];
   }
 
   snippet(i, context) {
@@ -1024,6 +1151,7 @@ export class ScriptReader {
       else if (word === 'Promise') scope = this.promise(i, context);
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
       else if (word === '$' || word === js.tools) this.snippet(i, context);
+      else if (word === 'await') this.awaiting(i, context);
       else if (word === '(') scope = this.pause(i, context);
       if (scope?.skip) {
         i = scope.end;

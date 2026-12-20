@@ -14,6 +14,7 @@
   "powerShellTool": "PowerShell",
   "waitMs": 30000,
   "intervalMs": 5000,
+  "heartbeatCalls": ["console.log", "console.info", "console.error", "log", "self.log", "process.stdout.write", "process.stderr.write", "Date.now", "performance.now", "Math.round", "Math.floor", "String", "toFixed", "padStart"],
   "scriptMaxMs": 7200000,
   "pairMs": 3000,
   "undeliveredMs": 600000,
@@ -194,6 +195,7 @@
     "globals": ["self", "globalThis"],
     "regexBefore": ["(", "[", "{", ",", "=", "=>", ":", ";", "?", "!", "&", "|", "+", "-", "*", "%", "~", "<", ">", "return", "throw", "case", "await", "yield", "typeof", "void", "delete", "in", "of", "else", "do"],
     "clock": ["Date", "performance", "hrtime"],
-    "declarations": ["const", "let", "var"]
+    "declarations": ["const", "let", "var"],
+    "controls": ["if", "for", "while", "switch", "catch", "function", "async", "with"]
   }
 }

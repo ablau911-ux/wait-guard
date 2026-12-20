@@ -124,6 +124,8 @@ check('float budget: five pause-free loops do not block a later short loop (6 x 
 check('float budget: five pause-free loops, then a later long loop still blocks (7 x 4.3 s = 30.1 s)', js(pauseFree + 'for (let i = 0; i < 3.5; i += 0.5) await sleep(4300);'), 'block', 'PauseInLoop');
 check('float budget: a loop larger than the budget with a zero-length pause passes', js('for (let i = 0; i < 100000; i += 0.5) await sleep(0);'), 'pass', 'ShortPause');
 
+check('interval controlling awaited work loop is not a heartbeat', js('let pending = true; setInterval(() => { pending = false; }, 60000); while (pending) await fetchStatus();'), 'block', 'LongInterval');
+
 // ---- the net: no sign, no work
 uncaught('net: git status', sh('git status'));
 uncaught('net: npm test', sh('npm test'));
@@ -717,6 +719,49 @@ check('interval beside real work in a race is a limit', js('await Promise.race([
     }
   }
 }
+
+// Issue #10: a heartbeat around real awaited work is not a poll. It passes only
+// when it is not part of an awaited promise, its callback only reports (calls
+// from config.heartbeatCalls, no assignment to an outer name), and the script
+// itself awaits a call that is not a pause or a timer while it runs.
+check('heartbeat around an awaited build', js('const hb = setInterval(() => log("still running"), 10000);\nawait $("npm run build", 600000);\nclearInterval(hb)'), 'pass', 'LongInterval');
+check('heartbeat around an awaited fetch', js("const t = setInterval(() => console.log('.'), 15000); const r = await fetch(url); clearInterval(t)"), 'pass', 'LongInterval');
+check('heartbeat of unreadable period around real work', js("const hb = setInterval(() => log('.'), period);\nawait build();\nclearInterval(hb)"), 'pass', 'LongInterval');
+check('heartbeat with a named callback that settles nothing', js("function tick() { log('.'); }\nconst hb = setInterval(tick, 10000);\nawait build();\nclearInterval(hb)"), 'pass', 'LongInterval');
+check('heartbeat around work in try and finally', js('const hb = setInterval(() => log("still running"), 10000);\ntry { await $("npm run build", 600000); } finally { clearInterval(hb); }'), 'pass', 'LongInterval');
+check('heartbeat started inside a helper that awaits the work', js("async function withHeartbeat(work) { const hb = setInterval(() => log('.'), 10000); try { return await work(); } finally { clearInterval(hb); } }\nawait withHeartbeat(() => build());"), 'pass', 'LongInterval');
+// Everything else about an interval keeps its old answer.
+check('heartbeat alone has no work to wait for', js('setInterval(() => log(1), 10000)'), 'block', 'LongInterval');
+check('heartbeat beside a long sleep', js('const hb = setInterval(tick, 10000); await sleep(60000)'), 'block', 'LongInterval');
+check('a sleep is not real work for a heartbeat', js('const hb = setInterval(() => log(1), 10000); await sleep(2000); clearInterval(hb)'), 'block', 'LongInterval');
+check('a delay helper is not real work for a heartbeat', js('const delay = ms => new Promise(r => setTimeout(r, ms)); const hb = setInterval(() => log(1), 10000); await delay(2000); clearInterval(hb)'), 'block', 'LongInterval');
+check('work awaited before the interval does not count', js("await build();\nconst hb = setInterval(() => log('.'), 10000);"), 'block', 'LongInterval');
+check('an await inside the callback is not the script awaiting', js('const hb = setInterval(async () => { await fetch(url); }, 10000);'), 'block', 'LongInterval');
+check('an await in a helper that never runs does not count', js("async function other() { await fetch(url); }\nconst hb = setInterval(() => log('.'), 10000);"), 'block', 'LongInterval');
+check('an unreadable callback is not a heartbeat', js('const hb = setInterval(tick, 10000); await build(); clearInterval(hb)'), 'block', 'LongInterval');
+check('long interval poll in an awaited promise', js('await new Promise(r => { const t = setInterval(() => { if (ok()) { clearInterval(t); r(); } }, 10000); });'), 'block', 'LongInterval');
+check('long interval resolving its own awaited promise', js('await new Promise(r => setInterval(r, 10000));'), 'block', 'LongInterval');
+check('heartbeat beside an awaited one-second poll', js("const hb = setInterval(() => log('.'), 10000);\nawait new Promise(r => { const t = setInterval(() => { if (ok()) { clearInterval(t); r(); } }, 1000); });"), 'block', 'LongInterval');
+check('captured resolver settled by the interval', js("let done; const p = new Promise(r => done = r);\nconst t = setInterval(() => { if (ok()) done(); }, 10000);\nawait p;"), 'block', 'LongInterval');
+check('captured resolver settled by the interval beside real work', js("let done; const p = new Promise(r => done = r);\nconst t = setInterval(() => { if (ok()) done(); }, 10000);\nawait build();\nawait p;"), 'block', 'LongInterval');
+check('named callback that settles a captured resolver', js("let done; const p = new Promise(r => done = r);\nfunction tick() { if (ok()) done(); }\nconst t = setInterval(tick, 10000);\nawait build();\nawait p;"), 'block', 'LongInterval');
+check('callback that settles a Promise.withResolvers promise', js("const d = Promise.withResolvers();\nconst t = setInterval(() => { if (ok()) d.resolve(); }, 10000);\nawait build();\nawait d.promise;"), 'block', 'LongInterval');
+check('destructured withResolvers settled by the interval', js("const { promise, resolve } = Promise.withResolvers();\nconst t = setInterval(() => { if (ok()) resolve(); }, 10000);\nawait build();\nawait promise;"), 'block', 'LongInterval');
+// Awaiting anything that is not a call after the interval starts may be awaiting what it settles.
+check('resolver stored under a second alias, then awaited', js("let fin; const p = new Promise(r => { fin = r }); const f = fin; setInterval(() => { if (ready()) f() }, 10000); await build(); await p;"), 'block', 'LongInterval');
+check('promise settled through an emitter, then awaited', js("const p = new Promise(r => emitter.once('x', r)); setInterval(() => emitter.emit('x'), 10000); await build(); await p;"), 'block', 'LongInterval');
+check('a member awaited after the interval', js("const hb = setInterval(() => log('.'), 10000);\nawait build();\nawait obj.done;"), 'block', 'LongInterval');
+check('a name awaited before the interval does not stop a heartbeat', js("const p = start();\nawait p;\nconst hb = setInterval(() => log('.'), 10000);\nawait build();\nclearInterval(hb)"), 'pass', 'LongInterval');
+// A heartbeat callback may only call listed functions and assign its own names.
+check('resolver alias awaited through Promise.all', js("let fin; const p = new Promise(r => { fin = r }); const f = fin; setInterval(() => { if (ready()) f() }, 10000); await Promise.all([p, build()]);"), 'block', 'LongInterval');
+check('callback that emits beside real work', js("setInterval(() => emitter.emit('x'), 10000); await build();"), 'block', 'LongInterval');
+check('callback that assigns an outer name beside real work', js("setInterval(() => { done = true }, 10000); await build();"), 'block', 'LongInterval');
+check('callback that increments an outer name beside real work', js("let n = 0; setInterval(() => { n++; log(n) }, 10000); await build();"), 'block', 'LongInterval');
+check('callback with a nested call that is not listed', js("setInterval(() => log(f()), 10000); await build();"), 'block', 'LongInterval');
+check('timed message around an awaited build', js('const t0 = Date.now();\nconst hb = setInterval(() => console.log(' + B + D + 'Math.round((Date.now() - t0) / 1000)}s' + B + '), 10000);\nawait $("npm run build", 600000);\nclearInterval(hb)'), 'pass', 'LongInterval');
+check('stdout dot around an awaited fetch', js("const t = setInterval(() => process.stdout.write('.'), 15000);\nawait fetch(url);\nclearInterval(t)"), 'pass', 'LongInterval');
+check('callback that only changes its own locals', js("const hb = setInterval(() => { let s = 1; s += 1; log(s); }, 10000);\nawait build();\nclearInterval(hb)"), 'pass', 'LongInterval');
+check('a script run as its own process keeps the plain interval policy', { hook_event_name: 'PreToolUse', tool_name: 'mcp__context-mode__ctx_execute', session_id: 's' + (++seq), tool_input: { language: 'javascript', code: 'const hb = setInterval(() => log(1), 10000);\nawait build();\nclearInterval(hb)' } }, 'block', 'LongInterval');
 
 // Issue #3: invalid literal suffixes fail immediately, but loops still spin.
 check('invalid decimal sleep suffix', sh('sleep 60xyz'), 'pass');
