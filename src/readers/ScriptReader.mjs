@@ -584,20 +584,29 @@ export class ScriptReader {
       spin = list === undefined && (lastSemi === undefined || lastSemi + 1 === close);
       const start = open + (js.declarations.includes(w[open + 1]) ? 2 : 1);
       const index = w[start];
+      // A negative start or bound is a '-' token before its literal or name. It
+      // shifts the fixed header positions; any other operand stays unknown.
+      const negatedStart = w[start + 2] === '-';
+      const semi = start + 3 + Number(negatedStart);
+      const negatedBound = w[semi + 3] === '-';
+      const boundAt = semi + 3 + Number(negatedBound);
       // A boolean guard joined with && can only shorten the counted loop.
       // Keep other expressions unknown: OR, calls and assignments may bypass
       // the bound or change the counter while evaluating the condition.
-      let conditionEnd = start + 7;
+      let conditionEnd = boundAt + 1;
       while (conditionEnd < lastSemi && w[conditionEnd] === '&' && w[conditionEnd + 1] === '&') {
         let guard = conditionEnd + 2;
         while (w[guard] === '!') guard++;
         if (!identifier.test(w[guard] ?? '')) break;
         conditionEnd = guard + 1;
       }
-      if (conditionEnd === lastSemi && w[start + 1] === '=' && w[start + 3] === ';' && w[start + 4] === index) {
-        const resolve = token => this.asNumber(context.values.get(token) ?? token);
-        const first = resolve(w[start + 2]), bound = resolve(w[start + 6]);
-        const comparison = w[start + 5];
+      if (conditionEnd === lastSemi && w[start + 1] === '=' && w[semi] === ';' && w[semi + 1] === index) {
+        const resolve = (token, negated = false) => {
+          const value = this.asNumber(context.values.get(token) ?? token);
+          return negated ? -value : value;
+        };
+        const first = resolve(w[semi - 1], negatedStart), bound = resolve(w[boundAt], negatedBound);
+        const comparison = w[semi + 2];
         const prefix = w[lastSemi + 2] === index;
         const operator = w[lastSemi + (prefix ? 1 : 2)];
         const update = (prefix || w[lastSemi + 1] === index) &&
