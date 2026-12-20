@@ -4,11 +4,14 @@ import { NumberReader } from './NumberReader.mjs';
 import { ShellReader } from './ShellReader.mjs';
 
 const js = config.script;
+const heartbeatCalls = new Set(config.heartbeatCalls);
 const net = new Net();
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const mentionsSign = text => text.length >= shortestSign && net.catch(text).length > 0;
 const tick = '\x60';
 const identifier = /^[a-z_$][\w$]*$/i;
+// Calls that turn text into code or commands, as token sequences (Buffer . from).
+const decoders = js.decoders.map(name => name.split('.').flatMap((part, i) => i ? ['.', part] : [part]));
 
 function literalEnd(source, start, regex) {
   const delimiter = source[start];
@@ -90,9 +93,10 @@ function tokenize(source) {
 }
 
 export class ScriptReader {
-  read(source, { processTimers = false } = {}) {
+  read(source, { processTimers = false, depth = 0 } = {}) {
     Object.assign(this, tokenize(source));
     this.processTimers = processTimers;
+    this.depth = depth;
     this.timerGroups = new Map();
     this.items = [];
     this.constants = new Map();
@@ -103,19 +107,30 @@ export class ScriptReader {
     this.active = new Set();
     this.budget = config.maxExpansionChars;
     this.helperSteps = config.maxHelperSteps;
+    this.loopSteps = config.maxLoopSteps;
     this.helperChars = config.maxExpansionChars;
+    this.pollSteps = config.maxExpansionChars;
     this.arguments = new Map();
     this.numeric = new Map();
     this.numericStrings = new Map();
     this.trailing = new Set();
     this.unreadEnds = [];
     this.shellRead = false;
+    this.intervals = [];
+    this.workSeen = 0;
+    this.bareSeen = 0;
+    this.heartbeatSteps = config.maxHelperSteps;
+    this.hung = undefined;
     try {
       this.collect();
       this.walk(0, this.words.length, { count: 1, loop: false, values: this.constants });
     } catch {
       this.unread(0);
     }
+    // A script the reader could not fully read gives no heartbeat. Neither does
+    // a script run as its own process: an interval that is never cleared keeps
+    // that process alive, so the plain interval policy stays in force there.
+    if (!this.processTimers && !this.unreadEnds.length) this.heartbeats();
     // Merge overlapping unread ranges before scanning. Many invocations
     // can exhaust the budget at the same helper or inside nested helpers.
     for (let i = 0; i < this.unreadEnds.length; i++) {
@@ -307,9 +322,36 @@ export class ScriptReader {
     const bodies = [];
     this.initializers = new Map();
     this.members = new Map();
+    this.toolCalls = new Map();
+    const visible = Object.assign(Object.create(null), Object.fromEntries(config.shellTools.map(name => [name, name])));
+    const declarations = new Map();
+    const scopes = [-1];
+    const declare = (name, value) => {
+      const start = scopes.at(-1);
+      if (start === -1) visible[name] = value;
+      else {
+        if (!declarations.has(start)) declarations.set(start, new Map());
+        declarations.get(start).set(name, value);
+      }
+    };
     for (let i = 0; i < w.length; i++) {
       while (bodies.length && bodies.at(-1).end <= i) bodies.pop();
       const owner = bodies.at(-1);
+      while (scopes.length > 1 && pairs[scopes.at(-1)] <= i) scopes.pop();
+      if (w[i] === '{' && pairs[i] > i) {
+        scopes.push(i);
+        if (owner?.start === i + 1) {
+          for (const [a] of owner.parameters) declare(w[a], null);
+        }
+      }
+      if (js.declarations.includes(w[i]) || w[i] === 'function') {
+        if (identifier.test(w[i + 1])) declare(w[i + 1], null);
+      }
+      if (w[i] === '}' && w[i + 1] === '=' && js.declarations.includes(w[pairs[i] - 1])) {
+        for (const [a, b] of this.parts(pairs[i])) {
+          declare(w[b - 1], w[i + 2] === js.tools && config.shellTools.includes(w[a]) ? w[a] : null);
+        }
+      }
       if (owner && i >= owner.start) {
         if (js.timers.includes(w[i])) owner.timer = true;
         if (w[i] === owner.name && w[i - 1] !== '.' && w[i - 1] !== '?.' &&
@@ -355,17 +397,39 @@ export class ScriptReader {
         if (typeof value === 'string' || Number.isFinite(value)) this.constants.set(name, value);
       }
     }
+    // Resolve after collecting declarations so a later function can shadow a global.
+    // Restore bindings on block exit. Empty blocks cost no lookup depth.
+    const undo = [];
+    for (let i = 0; i < w.length; i++) {
+      while (undo.length && undo.at(-1).end <= i) {
+        const { name, previous } = undo.pop();
+        visible[name] = previous;
+      }
+      const bindings = declarations.get(i);
+      if (bindings) {
+        for (const [name, value] of bindings) {
+          undo.push({ end: pairs[i], name, previous: visible[name] });
+          visible[name] = value;
+        }
+      }
+      if (w[i + 1] === '(' && w[i - 1] !== '.' && w[i - 1] !== '?.' && visible[w[i]]) {
+        this.toolCalls.set(i, visible[w[i]]);
+      }
+    }
     for (const i of parallel) this.parallel(i);
 
     // A race member or clock test can contain another complete one.
     // Index their contents once so each range query costs constant time.
-    if (w.some(word => js.race.includes(word) || js.clock.includes(word))) {
+    // An interval asks the same question of the call the script awaits.
+    if (w.some(word => js.race.includes(word) || js.clock.includes(word) || word === js.interval)) {
       this.timers = new Uint32Array(w.length + 1);
       this.clocks = new Uint32Array(w.length + 1);
+      this.awaits = new Uint32Array(w.length + 1);
       for (let i = 0; i < w.length; i++) {
         const timer = Object.hasOwn(js.pauseArgs, w[i]) || this.aliases.has(w[i]) || this.functions.get(w[i])?.timer;
         this.timers[i + 1] = this.timers[i] + Number(!!timer);
         this.clocks[i + 1] = this.clocks[i] + Number(js.clock.includes(w[i]));
+        this.awaits[i + 1] = this.awaits[i] + Number(w[i] === 'await');
       }
     }
   }
@@ -417,18 +481,87 @@ export class ScriptReader {
   // Skip nested callbacks: a timer started by another timer is sequential.
   resolverTimers(i) {
     const { words: w, pairs } = this;
-    const first = i + 2;
-    const params = w[first] === 'function' ? first + 1 : first;
-    const close = w[params] === '(' ? pairs[params] : params;
-    const resolve = w[params] === '(' ? w[params + 1] : w[params];
-    const body = close + (w[close + 1] === '=>' ? 2 : 1);
-    if (w[body] !== '{' || !identifier.test(resolve)) return;
-    for (let k = body + 1; k < pairs[body]; k++) {
+    const executor = this.executor(i);
+    if (!executor) return;
+    const { resolve, first, last } = executor;
+    for (let k = first; k < last; k++) {
       if (pairs[k] > k) k = pairs[k];
       else if (w[k] === js.timer && w[k + 1] === '(' && w[k + 2] === resolve && w[k + 3] === ',') {
         this.members.set(k, { join: i, end: pairs[k + 1] + 1 });
       }
     }
+  }
+
+  // The inline executor of `new Promise(` at token i: its parameter names and
+  // the token range inside its braced body. Other forms have no such range.
+  executor(i) {
+    const { words: w, pairs } = this;
+    const first = i + 2 + Number(w[i + 2] === 'async');
+    const params = w[first] === 'function' ? first + 1 : first;
+    const open = w[params] === '(';
+    const close = open ? pairs[params] : params;
+    const resolve = open ? w[params + 1] : w[params];
+    const reject = open && w[params + 2] === ',' && identifier.test(w[params + 3]) ? w[params + 3] : undefined;
+    const body = close + (w[close + 1] === '=>' ? 2 : 1);
+    if (w[body] !== '{' || !identifier.test(resolve)) return;
+    return { resolve, reject, first: body + 1, last: pairs[body] };
+  }
+
+  // Look for a settlement call, or a resolver passed directly to a real
+  // call. Timer arguments, nested promises and uncalled helpers cannot prove
+  // that this executor settles through work.
+  settles(first, last, name, depth = 0) {
+    if (depth > config.maxDepth) return false;
+    const { words: w, pairs } = this;
+    for (let k = first; k < last; k++) {
+      const fn = this.definitions.get(k);
+      if (fn) { k = fn.end; continue; }
+      if (w[k] === 'new' && w[k + 1] === 'Promise' && w[k + 2] === '(') {
+        k = pairs[k + 2];
+        continue;
+      }
+      if (Object.hasOwn(js.pauseArgs, w[k]) && w[k + 1] === '(') {
+        k = pairs[k + 1];
+        continue;
+      }
+      if (w[k] === name && w[k - 1] !== '.' && w[k - 1] !== '?.' && w[k + 1] === '(') return true;
+      if (w[k] !== '(' || !(pairs[k] > k)) continue;
+      // Parameter lists are not calls. Skip shadowed callback bodies.
+      const close = pairs[k];
+      if (w[close + 1] === '=>') {
+        const helper = this.definitions.get(close + 1);
+        if (helper) { k = helper.end; continue; }
+        if (this.parts(k).some(([a]) => w[a] === name)) {
+          k = w[close + 2] === '{' ? pairs[close + 2] : this.ends[close + 2];
+        } else k = close + 1;
+        continue;
+      }
+      const callee = w[k - 1];
+      if (!identifier.test(callee) && callee !== ')') continue;
+      for (const [a, b] of this.parts(k)) {
+        if ((b === a + 1 && w[a] === name) || this.settles(a, b, name, depth + 1)) return true;
+      }
+      k = close;
+    }
+    return false;
+  }
+
+  // Only rejecting timers beside a non-timer settlement limit real work.
+  limits(i) {
+    const { words: w, pairs } = this;
+    const executor = this.executor(i);
+    if (!executor?.reject) return;
+    const { resolve, reject, first, last } = executor;
+    const timers = new Set();
+    for (let k = first; k < last; k++) {
+      if (w[k] === js.timer && w[k + 1] === '(' && pairs[k + 1] > k) {
+        const [a, b] = this.parts(k + 1)[0] ?? [k, k];
+        const direct = b === a + 1 && w[a] === reject;
+        if ((direct || this.settles(a, b, reject)) && !w.slice(a, b).includes(resolve)) timers.add(k);
+        k = pairs[k + 1];
+      }
+    }
+    return this.settles(first, last, resolve) ? timers : undefined;
   }
 
   define(index) {
@@ -456,6 +589,34 @@ export class ScriptReader {
     return fn;
   }
 
+  // Repeated floating-point addition can drift by more than one iteration. Emulate when the
+  // shared budget permits; otherwise bound the count using a lower bound on each increment.
+  // Exactly representable binary steps on the safe integer lattice need no emulation budget.
+  countFloatLoop(first, bound, step, comparison, estimate) {
+    const up = comparison.startsWith('<');
+    const next = i => (up ? i + step : i - step);
+    const holds = { '<': i => i < bound, '<=': i => i <= bound, '>': i => i > bound, '>=': i => i >= bound }[comparison];
+    if (!holds(first)) return 0;
+    if (next(first) === first) return Infinity;
+    const distance = up ? bound - first : first - bound;
+    if (step === 2 ** Math.round(Math.log2(step)) &&
+        [first / step, bound / step, distance / step].every(Number.isSafeInteger)) return estimate;
+    // A full ulp at the largest operand magnitude bounds the rounding error, including
+    // binade crossings. A nonpositive lower increment cannot establish termination.
+    const error = Math.max(Math.abs(first), Math.abs(bound), step) * Number.EPSILON;
+    const minimumStep = step - error;
+    const upper = minimumStep > 0 ? Math.ceil(distance / minimumStep) + 1 : Infinity;
+    if (estimate + 1 > this.loopSteps) return upper;
+    let count = 0;
+    for (let i = first; holds(i); i = next(i)) {
+      if (this.loopSteps <= 0) return upper;
+      this.loopSteps--;
+      count++;
+      if (next(i) === i) return Infinity;
+    }
+    return count;
+  }
+
   loop(i, context) {
     const { words: w, pairs, ends } = this;
     const isDo = w[i] === 'do';
@@ -467,39 +628,57 @@ export class ScriptReader {
     let end = braced ? pairs[body] + 1 : ends[body];
     if (w[body] === 'if' && w[end + 1] === 'else') end = ends[end + 2];
     if (!(end >= body)) return;
+    // The tokens that decide whether another round runs, when the header has them.
+    let repeatIf;
     if (isDo) {
       const trailing = w[end] === ';' ? end + 1 : end;
-      if (w[trailing] === 'while') this.trailing.add(trailing);
-    }
+      if (w[trailing] === 'while') {
+        this.trailing.add(trailing);
+        if (pairs[trailing + 1] > trailing + 1) repeatIf = [trailing + 2, pairs[trailing + 1]];
+      }
+    } else if (w[i] === 'while') repeatIf = [open + 1, pairs[open]];
 
     let times = NaN;
     let spin = true;
     let commands;
     if (w[i] === 'for') {
       const close = pairs[open];
-      let list, lastSemi;
+      let list, firstSemi, lastSemi;
       for (let k = open + 1; k < close; k++) {
         if (pairs[k] > k) k = pairs[k];
         else if (w[k] === 'of' || w[k] === 'in') list = k;
-        else if (w[k] === ';') lastSemi = k;
+        else if (w[k] === ';') {
+          firstSemi ??= k;
+          lastSemi = k;
+        }
       }
       spin = list === undefined && (lastSemi === undefined || lastSemi + 1 === close);
+      if (spin && firstSemi !== undefined) repeatIf = [firstSemi + 1, lastSemi];
       const start = open + (js.declarations.includes(w[open + 1]) ? 2 : 1);
       const index = w[start];
+      // A negative start or bound is a '-' token before its literal or name. It
+      // shifts the fixed header positions; any other operand stays unknown.
+      const negatedStart = w[start + 2] === '-';
+      const semi = start + 3 + Number(negatedStart);
+      const negatedBound = w[semi + 3] === '-';
+      const boundAt = semi + 3 + Number(negatedBound);
       // A boolean guard joined with && can only shorten the counted loop.
       // Keep other expressions unknown: OR, calls and assignments may bypass
       // the bound or change the counter while evaluating the condition.
-      let conditionEnd = start + 7;
+      let conditionEnd = boundAt + 1;
       while (conditionEnd < lastSemi && w[conditionEnd] === '&' && w[conditionEnd + 1] === '&') {
         let guard = conditionEnd + 2;
         while (w[guard] === '!') guard++;
         if (!identifier.test(w[guard] ?? '')) break;
         conditionEnd = guard + 1;
       }
-      if (conditionEnd === lastSemi && w[start + 1] === '=' && w[start + 3] === ';' && w[start + 4] === index) {
-        const resolve = token => this.asNumber(context.values.get(token) ?? token);
-        const first = resolve(w[start + 2]), bound = resolve(w[start + 6]);
-        const comparison = w[start + 5];
+      if (conditionEnd === lastSemi && w[start + 1] === '=' && w[semi] === ';' && w[semi + 1] === index) {
+        const resolve = (token, negated = false) => {
+          const value = this.asNumber(context.values.get(token) ?? token);
+          return negated ? -value : value;
+        };
+        const first = resolve(w[semi - 1], negatedStart), bound = resolve(w[boundAt], negatedBound);
+        const comparison = w[semi + 2];
         const prefix = w[lastSemi + 2] === index;
         const operator = w[lastSemi + (prefix ? 1 : 2)];
         const update = (prefix || w[lastSemi + 1] === index) &&
@@ -509,8 +688,13 @@ export class ScriptReader {
         const up = comparison.startsWith('<');
         if (update && /^(?:<|>)=?$/.test(comparison) && /^(?:\+\+|--|\+=|-=)$/.test(operator) &&
             step > 0 && up === operator.startsWith('+')) {
-          const distance = (up ? bound - first : first - bound) + Number(comparison.endsWith('='));
-          times = Math.max(0, Math.ceil(distance / step));
+          const distance = up ? bound - first : first - bound;
+          times = Math.max(0, comparison.endsWith('=')
+            ? Math.floor(distance / step) + 1 : Math.ceil(distance / step));
+          const numbers = [first, bound, step];
+          if (numbers.every(Number.isFinite) && !numbers.every(Number.isInteger)) {
+            times = this.countFloatLoop(first, bound, step, comparison, times);
+          }
         }
       } else if (w[list] === 'of') {
         const [array, end] = this.initializer(list + 1, close);
@@ -522,16 +706,220 @@ export class ScriptReader {
     }
     const empty = braced ? end === body + 2 || (end === body + 3 && w[body + 1] === ';') : body === end;
     const first = braced ? body + 1 : body;
-    let clock = js.clock.includes(w[first]) && w[first + 1] === '.' && w[first + 2] === 'now' &&
-      w[first + 3] === '(' && pairs[first + 3] === first + 4 &&
-      first + 5 + Number(w[first + 5] === ';') === end - Number(braced);
+    let clock = this.clockRead(first) && first + 5 + Number(w[first + 5] === ';') === end - Number(braced);
     if (w[body + 1] === 'if' && w[body + 2] === '(') {
       const condition = body + 2;
       clock = w[pairs[condition] + 1] === 'break' && this.clocks &&
         this.clocks[pairs[condition]] > this.clocks[condition];
     }
-    if (spin && (empty || clock)) this.items.push({ type: 'busy', text: this.text(i, end) });
-    return { end, loop: true, count: times * context.count, commands };
+    const busy = spin && (empty || clock);
+    if (busy) this.items.push({ type: 'busy', text: this.text(i, end) });
+    // A loop that only probes is judged when its scope closes, once its
+    // body has shown whether it pauses.
+    const poll = !busy && spin && repeatIf && this.polls(repeatIf, braced ? body + 1 : body, braced ? end - 1 : end)
+      ? { text: this.text(i, end), from: this.items.length } : undefined;
+    if (!busy) this.clockWait(i, end, context);
+    return { end, loop: true, count: times * context.count, commands, poll };
+  }
+
+  // A probe asks about something outside the script: a shell command, a
+  // tool call, or one of the calls named in the config.
+  isProbe(i) {
+    const w = this.words;
+    if (w[i] === '$') return w[i + 1] === tick || w[i + 1] === '(';
+    if (this.toolCalls.has(i)) return true;
+    if (w[i] === js.tools) return w[i + 1] === '.';
+    return js.probes.includes(w[i]) && w[i + 1] === '(';
+  }
+
+  some(start, end, test) {
+    for (let i = start; i < end; i++) if (test(i)) return true;
+    return false;
+  }
+
+  // The `=` of an assignment or declaration at the top level of a statement.
+  assignment(start, end) {
+    const { words: w, pairs } = this;
+    for (let i = start; i < end; i++) {
+      if (pairs[i] > i) i = pairs[i];
+      else if (w[i] === '=' && w[i - 1] !== '=' && w[i - 1] !== '!' && w[i + 1] !== '=') return i;
+    }
+    return -1;
+  }
+
+  // A poll runs probes again and again with no pause until one answers.
+  // Its header never ends the loop alone: it is endless, or it tests what
+  // the loop read. Each statement of the body probes, derives from a probe
+  // or leaves on a test. Nothing counts and nothing else is done, so a
+  // bounded loop of work and a loop over a list are never polls.
+  polls([from, to], start, end) {
+    const { words: w, pairs, ends } = this;
+    // Its own budget: a poll check must never use up what the shell
+    // commands and numbers of the script still need to be read.
+    if ((this.pollSteps -= to - from) < 0) return false;
+    const counts = i => js.counters.includes(w[i]);
+    if (this.some(from, to, counts)) return false;
+    const probe = i => this.isProbe(i);
+    const names = new Set();
+    const seen = new Set();
+    let probes = false;
+    for (let s = start; s < end;) {
+      if (w[s] === ';') {
+        s++;
+        continue;
+      }
+      // A block or a label is more than one probe: leave it to the other readers.
+      if (js.blocks.includes(w[s]) || w[s + 1] === ':') return false;
+      let stop = Math.min(ends[s], end);
+      if (stop <= s) return false;
+      const leaves = w[s] === 'if' && w[s + 1] === '(' && pairs[s + 1] > s + 1;
+      const then = leaves ? pairs[s + 1] + 1 : -1;
+      const braced = w[then] === '{';
+      if (braced) stop = Math.min(pairs[then] + 1, end);
+      // Each statement is read once, so the whole check stays linear.
+      if ((this.pollSteps -= stop - s) < 0 || this.some(s, stop, counts)) return false;
+      if (leaves) {
+        // Leaving on a test: `if (...) break`, with or without braces.
+        if (!js.exits.includes(w[braced ? then + 1 : then])) return false;
+        probes ||= this.some(s, pairs[s + 1], probe);
+      } else {
+        const equals = this.assignment(s, stop);
+        const probed = this.some(s, stop, probe);
+        const derived = equals >= 0 && this.some(equals + 1, stop, i => names.has(w[i]));
+        if (!probed && !derived) return false;
+        probes ||= probed;
+        if (equals >= 0) {
+          // Updating an input of an earlier probe advances the work (pagination,
+          // queue position, etc.) rather than asking the same question again.
+          if (seen.has(w[equals - 1])) return false;
+          // `a =` or `{ a, b } =`: every name this statement sets.
+          const open = pairs[equals - 1] < equals - 1 ? pairs[equals - 1] : equals - 2;
+          for (let k = open + 1; k < equals; k++) if (identifier.test(w[k])) names.add(w[k]);
+        }
+      }
+      for (let k = s; k < stop; k++) seen.add(w[k]);
+      s = stop;
+    }
+    const asks = this.some(from, to, probe);
+    const endless = from === to || (to === from + 1 && js.forever.includes(w[from]));
+    return (probes || asks) && (endless || asks || this.some(from, to, i => names.has(w[i])));
+  }
+
+  // Close a scope. A poll with nothing else read inside it is a busy loop:
+  // a pause, or any wait item but a bare mention, leaves it to the pause stations.
+  leave({ parent, poll }) {
+    if (poll && this.items.slice(poll.from).every(item => item.type === 'mention')) {
+      this.items.push({ type: 'busy', text: poll.text });
+    }
+    return parent;
+  }
+
+  // A read of the clock at token i: Date.now(), performance.now().
+  clockRead(i) {
+    const { words: w, pairs } = this;
+    return js.clock.includes(w[i]) && w[i + 1] === '.' && w[i + 2] === 'now' &&
+      w[i + 3] === '(' && pairs[i + 3] === i + 4;
+  }
+
+  // A loop that tests the clock and awaits nothing only spins until its
+  // deadline. Count it as a pause of the time left, so the pause stations
+  // decide: a long or unknown deadline blocks, a short one passes.
+  clockWait(i, end, context) {
+    const { words: w, pairs } = this;
+    if (!this.clocks) return;
+    let open = w[i + 1] === 'await' ? i + 2 : i + 1;
+    if (w[i] === 'do') {
+      open = (w[end] === ';' ? end + 1 : end) + 1;
+      if (w[open - 1] !== 'while') return;
+    }
+    if (w[open] !== '(' || !pairs[open]) return;
+    let a = open + 1, b = pairs[open];
+    if (w[i] === 'for') {
+      // Only the middle clause of for (start; test; step) is the test.
+      const semicolons = [];
+      for (let k = a; k < b; k++) {
+        if (pairs[k] > k) k = pairs[k];
+        else if (w[k] === ';') semicolons.push(k);
+      }
+      if (semicolons.length !== 2) return;
+      [a, b] = [semicolons[0] + 1, semicolons[1]];
+    }
+    if (this.clocks[b] === this.clocks[a]) return;
+    // Awaited work in the head, the body or the do-while tail is real work.
+    const last = Math.max(end, pairs[open] + 1);
+    if (this.awaits[last] > this.awaits[i]) return;
+    const { count, loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, ms: this.remaining(a, b, context.values), text: this.text(i, last) });
+  }
+
+  // Milliseconds the test [a, b) can hold a loop, or NaN when unreadable. It
+  // must compare a clock read with a deadline made of a clock read plus an
+  // offset, such as end = Date.now() + 60000 or Date.now() - start < 60000.
+  remaining(a, b, values) {
+    const { words: w, pairs } = this;
+    // AND can only shorten the wait. OR can outlast the clock.
+    const tests = [];
+    for (let k = a, begin = a; k <= b; k++) {
+      if (pairs[k] > k) k = pairs[k];
+      else if (w[k] === '|') return NaN;
+      else if (k === b || w[k] === '&') {
+        if (this.clocks[k] > this.clocks[begin]) tests.push([begin, k]);
+        begin = k + 1;
+      }
+    }
+    if (tests.length !== 1) return NaN;
+    const [from, to] = tests[0];
+    let compare = -1;
+    for (let k = from; k < to; k++) {
+      if (pairs[k] > k) k = pairs[k];
+      else if (/^[<>]=?$/.test(w[k])) {
+        if (compare >= 0) return NaN;
+        compare = k;
+      }
+    }
+    if (compare < 0) return NaN;
+    const [leftClocks, leftMs] = this.sum(from, compare, values);
+    const [rightClocks, rightMs] = this.sum(compare + 1, to, values);
+    // The loop runs while the smaller side is below the larger one.
+    const less = w[compare].startsWith('<');
+    const clocks = less ? rightClocks - leftClocks : leftClocks - rightClocks;
+    const ms = less ? rightMs - leftMs : leftMs - rightMs;
+    return clocks === 0 && Number.isFinite(ms) ? Math.max(0, ms) : NaN;
+  }
+
+  // A sum as [clock reads, milliseconds]. A name that holds a clock read
+  // stands for what it was set to, so a deadline and its start cancel out.
+  sum(a, b, values, depth = 0) {
+    const { words: w, pairs } = this;
+    let clocks = 0, ms = 0, sign = 1, start = a;
+    for (let i = a; i <= b; i++) {
+      if (pairs[i] > i) i = pairs[i];
+      if (i < b && w[i] !== '+' && w[i] !== '-') continue;
+      if (i > start) {
+        const [termClocks, termMs] = this.sumTerm(start, i, values, depth);
+        clocks += sign * termClocks;
+        ms += sign * termMs;
+      }
+      sign = w[i] === '-' ? -1 : 1;
+      start = i + 1;
+    }
+    return [clocks, ms];
+  }
+
+  sumTerm(a, b, values, depth) {
+    const { words: w, pairs } = this;
+    if (w[a] === '(' && pairs[a] === b - 1) return this.sum(a + 1, b - 1, values, depth);
+    if (b === a + 5 && this.clockRead(a)) return [1, 0];
+    const held = b === a + 1 && this.initializers.get(w[a]);
+    if (held && !values.has(w[a])) {
+      const [from, to] = held;
+      if (depth > config.maxDepth || !this.spend(this.offsets[to] - this.offsets[from])) {
+        this.unread(from, to);
+        return [0, NaN];
+      }
+      return this.sum(from, to, values, depth + 1);
+    }
+    return [0, this.number([a, b], values)];
   }
 
   isAwaited(i, context) {
@@ -543,13 +931,21 @@ export class ScriptReader {
   promise(i, context) {
     const w = this.words;
     if (w[i - 1] === 'new' && w[i + 1] === '(' && this.isAwaited(i - 1, context)) {
+      if (this.unsettled().has(i)) this.never(i - 1, this.pairs[i + 1] + 1, context);
       const executor = this.functions.get(w[i + 2]);
-      if (executor) this.invoke(executor, [], { ...context, promise: true });
-      return { end: this.pairs[i + 1], promise: true };
+      const first = i + 2;
+      const params = w[first] === 'function' ? first + 1 : first;
+      const resolve = executor ? w[executor.parameters[0]?.[0]] : w[w[params] === '(' ? params + 1 : params];
+      const promise = { resolve };
+      if (executor) this.invoke(executor, [], { ...context, promise });
+      return { end: this.pairs[i + 1], promise, limits: this.limits(i) };
     }
     if (w[i + 1] !== '.' || w[i + 3] !== '(') return;
     const end = this.pairs[i + 3];
     const awaited = this.isAwaited(i, context);
+    if (awaited && js.emptyHangs.includes(w[i + 2]) && w[i + 4] === '[' && w[i + 5] === ']' && end === i + 6) {
+      this.never(i, end + 1, context);
+    }
     if (js.parallel.includes(w[i + 2])) return { end, awaited };
     if (!js.race.includes(w[i + 2])) return;
     let limit = context.limit;
@@ -557,6 +953,115 @@ export class ScriptReader {
       limit ||= this.parts(i + 4).some(([a, b]) => this.timers[a] === this.timers[b]);
     }
     return { end, awaited, limit };
+  }
+
+  // An awaited promise that nothing can settle holds the script until its time
+  // limit. It enters the belt as a pause that never ends, which the
+  // unknown-length station blocks.
+  never(start, end, context) {
+    const { count, loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, ms: NaN, text: this.text(start, end) });
+  }
+
+  // The positions of the `new Promise(` calls whose inline executor can never
+  // settle: it has no parameter, or each parameter, and each name it is copied
+  // to with `name = param`, is neither called nor passed on anywhere in the
+  // script. That needs the whole script, so one scan answers every promise.
+  unsettled() {
+    if (this.hung) return this.hung;
+    const { words: w } = this;
+    const throws = new Uint32Array(w.length + 1);
+    for (let i = 0; i < w.length; i++) throws[i + 1] = throws[i] + Number(w[i] === 'throw' || w[i] === 'arguments');
+    const executors = [], inert = new Set(), names = new Set();
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] !== 'Promise' || w[i - 1] !== 'new' || w[i + 1] !== '(') continue;
+      const params = this.executorParams(i + 1, throws);
+      if (!params) continue;
+      executors.push({ at: i, params });
+      for (const param of params) {
+        inert.add(param);
+        names.add(w[param]);
+      }
+    }
+    // A copy neither calls nor passes the parameter. Anything after the
+    // copied name, such as a call or an operator, is a use.
+    const copies = new Map(), targets = new Set();
+    for (let i = 0; i < w.length; i++) {
+      if (w[i + 1] !== '=' || w[i + 2] === '=' || w[i - 1] === '.' || !identifier.test(w[i]) || !names.has(w[i + 2])) continue;
+      const next = w[i + 3];
+      if (next !== undefined && !this.breaks.has(i + 3) && ![';', ')', ',', '}', ']'].includes(next)) continue;
+      inert.add(i + 2);
+      targets.add(w[i]);
+      if (!copies.has(w[i + 2])) copies.set(w[i + 2], new Set());
+      copies.get(w[i + 2]).add(w[i]);
+    }
+    // Any other mention of these names counts as a use. A declaration or an
+    // assignment target only stores a value.
+    const used = new Set();
+    let declaring = false;
+    for (let i = 0; i < w.length; i++) {
+      const word = w[i];
+      if (js.declarations.includes(word)) {
+        declaring = true;
+        continue;
+      }
+      const declared = declaring && identifier.test(word);
+      if (declaring && word !== ',') declaring = declared && w[i + 1] === ',';
+      if (declared || inert.has(i) || used.has(word) || !(names.has(word) || targets.has(word))) continue;
+      if (w[i + 1] === '=' && w[i + 2] !== '=' && w[i - 1] !== '.') continue;
+      used.add(word);
+    }
+    const settles = new Map();
+    const canSettle = name => {
+      if (!settles.has(name)) {
+        settles.set(name, used.has(name) || [...(copies.get(name) ?? [])].some(copy => used.has(copy)));
+      }
+      return settles.get(name);
+    };
+    this.hung = new Set();
+    for (const { at, params } of executors) {
+      if (!params.some(param => canSettle(w[param]))) this.hung.add(at);
+    }
+    return this.hung;
+  }
+
+  // The parameter positions of the plain inline function given to
+  // `new Promise(`. Any other executor, and any body that can throw (a throw
+  // rejects the promise at once), is left unread.
+  executorParams(open, throws) {
+    const { words: w, pairs } = this;
+    const arg = this.parts(open)[0];
+    if (!arg) return;
+    let [a, end] = arg;
+    if (w[a] === 'async') a++;
+    let list, body, params;
+    if (w[a] === 'function') {
+      a++;
+      if (w[a] !== '(') a++;
+      list = a;
+      body = pairs[a] + 1;
+      if (w[a] !== '(' || w[body] !== '{') return;
+    } else if (w[a] === '(' && w[pairs[a] + 1] === '=>') {
+      list = a;
+      body = pairs[a] + 2;
+    } else if (identifier.test(w[a]) && w[a + 1] === '=>') {
+      params = [a];
+      body = a + 2;
+    } else {
+      return;
+    }
+    if (list !== undefined) {
+      if (!(pairs[list] > list)) return;
+      params = [];
+      for (const [x, y] of this.parts(list)) {
+        if (y !== x + 1 || !identifier.test(w[x])) return;
+        params.push(x);
+      }
+    }
+    const braced = w[body] === '{';
+    if (braced && pairs[body] !== end - 1) return;
+    if (throws[braced ? end - 1 : end] > throws[braced ? body + 1 : body]) return;
+    return params;
   }
 
   iteration(i, context) {
@@ -665,18 +1170,22 @@ export class ScriptReader {
     }
   }
 
-  pause(open, context) {
+  // `via` reads a call written another way: Reflect.apply(name, null, [args])
+  // or globalThis['name'](args). Its i is the first token of the callee.
+  pause(open, context, via) {
     const { words: w, pairs } = this;
     if (!pairs[open] || (w[pairs[open] + 1] === '{' && !this.breaks.has(pairs[open] + 1))) return;
-    let i = w[open - 1] === '?.' ? open - 2 : open - 1;
+    let i = via ? via.i : w[open - 1] === '?.' ? open - 2 : open - 1;
     let offset = 0;
-    if (w[i] === 'call' && w[i - 1] === '.') {
-      i -= 2;
-      offset++;
+    if (!via) {
+      if (w[i] === js.call && w[i - 1] === '.') {
+        i -= 2;
+        offset++;
+      }
+      if (w[i] === ')') i--;
+      else if (w[i] === ']' && w[i - 1] === '0' && w[i - 3] === ']') i -= 4;
     }
-    if (w[i] === ')') i--;
-    else if (w[i] === ']' && w[i - 1] === '0' && w[i - 3] === ']') i -= 4;
-    const name = this.aliases.get(w[i]) ?? w[i];
+    const name = via?.name ?? this.aliases.get(w[i]) ?? w[i];
     if (this.functions.has(name) && w[i - 1] !== '.' && w[i - 1] !== '?.') {
       this.invoke(this.functions.get(name), this.parts(open), { ...context, awaited: this.isAwaited(i, context) });
       return;
@@ -691,6 +1200,7 @@ export class ScriptReader {
     const duration = !range && name === js.timer ? 0 : this.number(range, context.values);
     const type = name === js.interval ? 'interval' : 'pause';
     let { count, loop, limit, branch } = context;
+    limit ||= context.limits?.has(i);
     if (processTimer) {
       // Sibling callbacks are scheduled together; nested callbacks start
       // after their enclosing timer, using that timer's branch as parent.
@@ -698,30 +1208,169 @@ export class ScriptReader {
       branch = { group: this.timerGroups.get(branch) };
       if (Number.isFinite(count)) count = count === 0 ? 0 : 1;
     }
-    this.items.push({ type, count, loop, limit, branch, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) });
-    if (processTimer) return { end: pairs[open], branch, count };
+    // A callback that directly resolves the executor is a bounded timer.
+    const callback = this.parts(open)[0];
+    let [a, b] = callback ?? [];
+    if (w[a] === 'async') a++;
+    if (w[a] === '(' && w[pairs[a] + 1] === '=>') a = pairs[a] + 2;
+    else if (w[a + 1] === '=>') a += 2;
+    if (w[a] === '{' && pairs[a] === b - 1) {
+      a++; b--;
+      if (w[b - 1] === ';') b--;
+    }
+    const resolves = context.promise?.resolve && w[a] === context.promise.resolve &&
+      (a + 1 === b || (w[a + 1] === '(' && pairs[a + 1] === b - 1));
+    const unawaited = !loop && !context.promise && !this.isAwaited(i, context) &&
+      !js.atomic.includes(name) && !processTimer &&
+      (i === 0 || [';', '{', '}'].includes(w[i - 1])) &&
+      (pairs[open] + 1 === w.length || [';', '}'].includes(w[pairs[open] + 1]));
+    const item = { type, count, loop, limit, branch, unawaited, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) };
+    this.items.push(item);
+    if (type === 'interval') this.intervals.push({ item, index: this.items.length - 1, callback });
+    // Awaits inside a timer callback are not the script's own awaits.
+    if (processTimer) return { end: pairs[open], branch, count, inTimer: true };
+    if (type === 'interval' || name === js.timer) return { end: pairs[open], inTimer: true };
   }
 
-  snippet(i, context) {
+  // A heartbeat reports progress while the script waits for real work. It is
+  // not part of an awaited promise, its callback only reports (see quiet), and
+  // after it starts the script awaits a call that is real work and nothing that
+  // is not a call. Any other interval keeps the plain interval policy.
+  heartbeats() {
+    try {
+      for (const { item, index, callback } of this.intervals) {
+        item.heartbeat = !item.promise && index < this.workSeen && index >= this.bareSeen && this.quiet(callback);
+      }
+    } catch {
+      // An interval the reader cannot judge is not a heartbeat.
+    }
+  }
+
+  // The walk meets awaits in running order, so the count of items seen so far
+  // tells which intervals had already started. Awaits inside a timer callback
+  // belong to that callback, not to the script.
+  awaiting(i, context) {
+    if (!this.intervals.length || context.inTimer || !this.timers) return;
+    const call = this.awaitedCall(i);
+    // Awaiting anything but a call (await p, await obj.done) may await what an
+    // interval settles, so no interval started before it is a heartbeat.
+    if (!call) this.bareSeen = this.items.length;
+    // Real work is an awaited call with no pause or timer anywhere inside it,
+    // made once rather than in a loop.
+    else if (!context.loop && this.timers[call[0]] === this.timers[call[1]]) this.workSeen = this.items.length;
+  }
+
+  // The tokens [first, end) of the call an await waits for. Nothing when the
+  // operand is not a call: a name, a member, or a promise built in place.
+  awaitedCall(i) {
     const { words: w, pairs } = this;
-    const tool = w[i] === js.tools;
-    if (tool && (w[i + 1] !== '.' || !config.shellTools.includes(w[i + 2]))) return;
-    const open = tool ? i + 3 : i + 1;
+    let k = i + 1;
+    while (w[k] === '(') k++;
+    if (w[k] === 'new' || !identifier.test(w[k] ?? '')) return;
+    const from = k;
+    while ((w[k + 1] === '.' || w[k + 1] === '?.') && identifier.test(w[k + 2] ?? '')) k += 2;
+    const open = k + 1;
+    if (!(pairs[open] > open) || (w[open] !== '(' && w[open] !== tick)) return;
+    return [from, pairs[open] + 1];
+  }
+
+  // True when the interval callback only reports progress: every call in it is
+  // on the allow list, and it assigns no name declared outside it. A callback
+  // the reader cannot see into is not quiet.
+  quiet(callback) {
+    if (!callback) return false;
+    const { words: w, pairs } = this;
+    let [a, b] = callback;
+    if (w[a] === 'async') a++;
+    const inline = w[a] === 'function' || w[a + 1] === '=>' || (w[a] === '(' && w[pairs[a] + 1] === '=>');
+    if (inline) return this.reports(callback[0], b);
+    const fn = b === a + 1 ? this.functions.get(w[a]) : undefined;
+    return !!fn && (fn.quiet ??= this.reports(fn.start, fn.end));
+  }
+
+  // The scan is bounded: running out of steps means not quiet.
+  reports(start, end) {
+    const { words: w, pairs } = this;
+    const declared = new Set();
+    for (let k = start; k < end; k++) {
+      if (--this.heartbeatSteps < 0) return false;
+      const word = w[k];
+      if (js.declarations.includes(word)) {
+        declared.add(w[k + 1]);
+      } else if (word === '(' || (word === tick && pairs[k] > k)) {
+        if (this.calls(k) && !this.listed(k)) return false;
+      } else if (['++', '--', '+=', '-='].includes(word) ||
+          (word === '=' && w[k - 1] !== '=' && w[k - 1] !== '!' && w[k + 1] !== '=')) {
+        if (!declared.has(this.target(k))) return false;
+      }
+    }
+    return true;
+  }
+
+  // A name that is not a keyword with a group or a condition after it.
+  isName(word) {
+    return identifier.test(word ?? '') && !js.regexBefore.includes(word) && !js.controls.includes(word);
+  }
+
+  // The bracket or template at k is a call when a name or a value comes before it.
+  calls(k) {
+    const prev = this.words[k - 1];
+    return prev === ')' || prev === ']' || prev === '}' || prev === '?.' || this.isName(prev);
+  }
+
+  // First token of the dotted name that ends at end, such as a.b.c.
+  chainStart(end) {
+    const { words: w } = this;
+    let j = end;
+    while ((w[j - 1] === '.' || w[j - 1] === '?.') && identifier.test(w[j - 2] ?? '')) j -= 2;
+    return j;
+  }
+
+  // A call is listed by its dotted path, or by its last name for a bare entry
+  // such as log or toFixed. A call on a value, such as f()(), is never listed.
+  listed(k) {
+    const { words: w } = this;
+    if (!this.isName(w[k - 1])) return false;
+    const path = w.slice(this.chainStart(k - 1), k).join('').replaceAll('?.', '.');
+    return heartbeatCalls.has(path) || heartbeatCalls.has(w[k - 1]);
+  }
+
+  // The name the operator at k writes to: the root of the target before it, or
+  // the name after a prefix ++ or --. Nothing when the target is not a plain name.
+  target(k) {
+    const { words: w } = this;
+    if (!this.isName(w[k - 1])) return (w[k] === '++' || w[k] === '--') && this.isName(w[k + 1]) ? w[k + 1] : undefined;
+    const j = this.chainStart(k - 1);
+    return w[j - 1] === '.' || w[j - 1] === '?.' ? undefined : w[j];
+  }
+
+  // `via` reads tools['Bash'](...): the tool name and the index of its paren.
+  snippet(i, context, via) {
+    const { words: w, pairs } = this;
+    const tool = !!via || w[i] === js.tools;
+    const name = via ? via.name : w[i + 2];
+    if (tool && ((!via && w[i + 1] !== '.') || !config.shellTools.includes(name))) return;
+    const open = via ? via.open : tool ? i + 3 : i + 1;
     const end = pairs[open];
     if (!end || (!tool && w[open] !== '(' && w[open] !== tick)) return;
     if (!this.isAwaited(i, context)) return;
-    let arg, background = false;
+    let arg, background = false, deadline = Infinity;
     if (tool) {
       for (const [a, b] of this.parts(open + 1)) {
         const key = w[a].replace(/['"]/g, '');
         if (key === js.background && w[a + 2] === 'true') background = true;
         if (key === js.command) arg = [w[a + 1] === ':' ? a + 2 : a, b];
       }
+    } else if (w[open] === tick) {
+      arg = [open, end + 1];
     } else {
-      arg = w[open] === tick ? [open, end + 1] : this.parts(open)[0];
+      // $(command, ms) takes its limit as the second argument, like .timeout(ms).
+      const parts = this.parts(open);
+      arg = parts[0];
+      const ms = this.number(parts[1], context.values);
+      if (ms >= 0) deadline = ms;
     }
     if (!arg) return;
-    let deadline = Infinity;
     for (let j = end + 1; w[j] === '.' && pairs[j + 2] > j; j = pairs[j + 2] + 1) {
       if (w[j + 1] === js.timeout) {
         const ms = this.number(this.parts(j + 2)[0], context.values);
@@ -737,13 +1386,22 @@ export class ScriptReader {
       count: fromList ? list.count : context.count, loop: context.loop, branch: context.branch, background,
     };
     for (const input of inputs) {
-      const command = this.value(input, context.values);
-      if (typeof command !== 'string') continue;
+      let command = this.value(input, context.values);
+      if (typeof command !== 'string') {
+        // Plain strings joined from an array are read. A command made by a
+        // decoder is hidden. Any other command built at run time is ordinary work.
+        const source = this.initializer(...input);
+        command = this.joined(source, context.values);
+        if (typeof command !== 'string') {
+          if (!tool && this.spend(source[1] - source[0]) && this.decodes(source)) this.hidden(i, end + 1, context, place.count);
+          continue;
+        }
+      }
       if (!this.spend(command.length)) return this.unread(i, end + 1);
       this.shellRead = true;
       if (!net.catch(command, true).length) continue;
       const reader = new ShellReader();
-      const items = reader.read(command, place, tool ? w[i + 2] : undefined);
+      const items = reader.read(command, place, tool ? name : undefined);
       if (deadline < config.waitMs) reader.cap(0, deadline, place);
       const [start, last] = input;
       const template = w[start] === tick && last > start + 2;
@@ -756,13 +1414,161 @@ export class ScriptReader {
     }
   }
 
+  // atob(...), Buffer.from(...), eval(...) and the like inside the tokens of a range.
+  decodes([start, end]) {
+    const { words: w } = this;
+    for (let k = start; k < end; k++) {
+      if (decoders.some(tokens => tokens.every((token, j) => w[k + j] === token) && w[k + tokens.length] === '(')) return true;
+    }
+    return false;
+  }
+
+  // ['a', 'b'].join(' '): the text of an array of plain strings, or nothing.
+  joined([start, end], values) {
+    const { words: w, pairs } = this;
+    const close = pairs[start];
+    if (w[start] !== '[' || !(close > start) || w[close + 1] !== '.' || w[close + 2] !== 'join' ||
+        w[close + 3] !== '(' || pairs[close + 3] !== end - 1) return;
+    const [separator] = this.parts(close + 3);
+    const glue = separator ? this.value(separator, values) : ',';
+    const texts = this.parts(start).map(part => this.value(part, values));
+    const plain = text => typeof text === 'string' ? !text.includes('$' + '{') : Number.isFinite(text);
+    if (plain(glue) && texts.every(plain)) return texts.join(glue);
+  }
+
+  // An awaited call whose code or command the reader cannot see. It runs for
+  // as long as that code decides, so it is a pause of unknown length.
+  hidden(start, end, context, count = context.count) {
+    const { loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, unawaited: false, promise: false, ms: NaN, text: this.text(start, end) });
+  }
+
+  // Facts read from a nested script run inside the caller's loop, race and join.
+  adopt(item, context, awaited) {
+    if (item.type === 'mention') return;
+    const outer = { ...item };
+    if (item.count !== undefined) {
+      outer.count = item.count * context.count;
+      outer.loop = item.loop || context.loop;
+      outer.limit = item.limit || context.limit;
+      outer.branch = item.branch ?? context.branch;
+      if (awaited) outer.unawaited = false;
+    }
+    this.items.push(outer);
+  }
+
+  // The ( of a plain group around a name, as in (0, eval) or (eval). A ( that
+  // opens the arguments of a call is not one.
+  grouped(start, close) {
+    const { words: w, pairs } = this;
+    const open = w[close] === ')' ? pairs[close] : undefined;
+    if (!(open < start) || w[open] !== '(' || (open !== start - 1 && w[start - 1] !== ',')) return;
+    const before = w[open - 1];
+    if (open > 0 && (identifier.test(before) || before === ']') && !js.regexBefore.includes(before)) return;
+    return open;
+  }
+
+  // The argument that holds the code: the first of eval(code), the last of
+  // Function(code), since the ones before it name parameters. call(thisArg, ...)
+  // skips its first argument. apply(thisArg, list) takes them from a list; false
+  // means a list the reader cannot see.
+  codeOf(open, via, maker) {
+    const { words: w, pairs } = this;
+    let args = this.parts(open);
+    if (via === js.apply) {
+      const [first, last] = args[1] ? this.initializer(...args[1]) : [];
+      if (first === undefined) return;
+      if (w[first] !== '[' || pairs[first] !== last - 1) return false;
+      args = this.parts(first);
+    } else if (via) args = args.slice(1);
+    return maker ? args.at(-1) : args[0];
+  }
+
+  // eval(code) and new Function(code)(): a code string that resolves to plain
+  // text is read as a script of its own. Any other code is hidden. The same
+  // holds for window.eval(code), (0, eval)(code), eval.call(thisArg, code) and
+  // eval.apply(thisArg, [code]), and for Function in those forms.
+  evaluate(i, context) {
+    const { words: w, pairs } = this;
+    const maker = js.constructors.includes(w[i]);
+    let start = i;
+    if (w[i - 1] === '.' || w[i - 1] === '?.') {
+      if (!js.globals.includes(w[i - 2])) return;
+      start = i - 2;
+    } else if (maker && w[i - 1] === 'new') start = i - 1;
+    let next = i + 1;
+    const group = this.grouped(start, next);
+    if (group !== undefined) {
+      start = group;
+      next++;
+    }
+    const via = w[next] === '.' && w[next + 2] === '(' && [js.call, js.apply].includes(w[next + 1]) ? w[next + 1] : undefined;
+    const open = via ? next + 2 : next;
+    const close = pairs[open];
+    if (w[open] !== '(' || !(close > open)) return;
+    let end = close + 1;
+    if (maker) {
+      // new Function(code) only builds the function. It matters once called.
+      if (w[end] !== '(' || !(pairs[end] > end)) return;
+      end = pairs[end] + 1;
+    }
+    const range = this.codeOf(open, via, maker);
+    if (range === undefined) return;
+    const awaited = this.isAwaited(start, context);
+    const code = range && this.value(range, context.values);
+    if (typeof code !== 'string' || code.includes('$' + '{') || this.depth >= config.maxDepth) {
+      if (awaited) this.hidden(start, end, context);
+      return;
+    }
+    if (!this.spend(code.length + 1)) return this.unread(start, end);
+    const inner = new ScriptReader().read(code, { processTimers: this.processTimers, depth: this.depth + 1 });
+    for (const item of inner) this.adopt(item, context, awaited);
+  }
+
+  // Reflect.apply(name, thisArg, [args]) calls name(args).
+  reflect(i, context) {
+    const { words: w, pairs } = this;
+    if (w[i + 1] !== '.' || w[i + 2] !== js.apply || w[i + 3] !== '(' || !(pairs[i + 3] > i + 3)) return;
+    const [target, , list] = this.parts(i + 3);
+    if (!list || target[1] !== target[0] + 1) return;
+    const [first, last] = this.initializer(...list);
+    if (w[first] === '[' && pairs[first] === last - 1) return this.pause(first, context, { i: target[0] });
+    // A known pause called with arguments the reader cannot see has no known length.
+    if (Object.hasOwn(js.pauseArgs, this.aliases.get(w[target[0]]) ?? w[target[0]])) this.hidden(i, pairs[i + 3] + 1, context);
+  }
+
+  // The [ after globalThis, self or tools when a function is looked up by key.
+  bracket(i) {
+    const { words: w } = this;
+    if (w[i - 1] === '.' || w[i - 1] === '?.' || !(js.globals.includes(w[i]) || w[i] === js.tools)) return 0;
+    const open = w[i + 1] === '?.' ? i + 2 : i + 1;
+    return w[open] === '[' ? open : 0;
+  }
+
+  // globalThis[key](...) and tools[key](...): a key that resolves to text names
+  // the function. Any other key hides what an awaited call runs.
+  computed(i, context) {
+    const { words: w, pairs } = this;
+    const open = this.bracket(i);
+    const close = pairs[open];
+    const call = close + 1;
+    if (!(close > open) || w[call] !== '(' || !(pairs[call] > call)) return;
+    const key = this.value([open + 1, close], context.values);
+    if (typeof key !== 'string' || key.includes('$' + '{')) {
+      if (this.isAwaited(i, context)) this.hidden(i, pairs[call] + 1, context);
+      return;
+    }
+    if (w[i] === js.tools) return this.snippet(i, context, { name: key, open: call });
+    return this.pause(call, context, { i, name: key });
+  }
+
   walk(start, end, context) {
     const { words: w } = this;
     const scopes = [];
     const groups = new Map();
     for (let i = start; i < end; i++) {
       if (this.active.size && --this.helperSteps < 0) return this.unread(i, end);
-      while (scopes.length && scopes.at(-1).end <= i) context = scopes.pop().parent;
+      while (scopes.length && scopes.at(-1).end <= i) context = this.leave(scopes.pop());
       const member = this.members.get(i);
       if (member) {
         // A helper may run several times. Each invocation has its own joins.
@@ -782,14 +1588,20 @@ export class ScriptReader {
       if (js.loops.includes(word) && w[i - 1] !== '.' && !this.trailing.has(i)) scope = this.loop(i, context);
       else if (word === 'Promise') scope = this.promise(i, context);
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
+      else if (word === js.reflect) scope = this.reflect(i, context);
+      else if (js.evaluators.includes(word) || js.constructors.includes(word)) this.evaluate(i, context);
+      else if (this.bracket(i)) scope = this.computed(i, context);
+      else if (this.toolCalls.has(i)) this.snippet(i, context, { name: this.toolCalls.get(i), open: i + 1 });
       else if (word === '$' || word === js.tools) this.snippet(i, context);
+      else if (word === 'await') this.awaiting(i, context);
       else if (word === '(') scope = this.pause(i, context);
       if (scope?.skip) {
         i = scope.end;
       } else if (scope?.end > i) {
-        scopes.push({ end: scope.end, parent: context });
+        scopes.push({ end: scope.end, parent: context, poll: scope.poll });
         context = { ...context, ...scope };
       }
     }
+    while (scopes.length) this.leave(scopes.pop());
   }
 }

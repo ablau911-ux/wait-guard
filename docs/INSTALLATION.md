@@ -10,21 +10,21 @@ Add a `PreToolUse` command hook for shell and script tools, plus end hooks for s
 {
   "hooks": {
     "PreToolUse": [{
-      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__execute_shell_command",
+      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
       }]
     }],
     "PostToolUse": [{
-      "matcher": "REPL",
+      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
       }]
     }],
     "PostToolUseFailure": [{
-      "matcher": "REPL",
+      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
       "hooks": [{
         "type": "command",
         "command": "node /absolute/path/wait-guard.mjs"
@@ -34,7 +34,7 @@ Add a `PreToolUse` command hook for shell and script tools, plus end hooks for s
 }
 ```
 
-The script log pairs start/end events by tool-use ID. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
+The call log pairs REPL, Serena, and Gitea starts and ends by tool-use ID. Poll can collect a running call or a Serena or Gitea result that finished within 3 seconds. Update all three hook matchers together so a call's start and end are both recorded. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
 
 ## Codex CLI
 
@@ -55,7 +55,7 @@ Enable Codex hooks and register a synchronous `PreToolUse` command in `hooks.jso
 }
 ```
 
-Use `--powershell` only when Codex's unified shell tool actually runs PowerShell. Matchers only cover named tools. A tool outside the matcher receives no pre-hook. Codex does not send another pre-hook when collecting an existing command with `write_stdin`, so repeated collection is outside this hook's enforcement.
+Use `--powershell` only when Codex's unified shell tool actually runs PowerShell. Matchers only cover named tools. A tool outside the matcher receives no pre-hook. Codex does not send another pre-hook when collecting an existing command with `write_stdin`, so repeated collection is outside this hook's enforcement. Use completion events or the board listener to resume work; do not repeatedly call `write_stdin` to wait for completion. Enforce this as an agent instruction, because this adapter receives no event for those collection calls.
 
 **Observed on Adam's PC, 2026-12-19:** Codex reports `hooks` enabled; `C:\Users\Adam\.codex\hooks.json` registers an installed copy at versioned path `2f3c240`. Direct synthetic invocations of both the source and installed copy denied a 45-second foreground pause. A live host denial was not measured in this review; registration and direct invocation alone do not prove enforcement.
 

@@ -16,7 +16,7 @@ hook JSON
 
 The net avoids loading the full readers for calls with no waiting sign. `src/config.json` defines recognized tool doors, input fields, thresholds, and parser vocabulary. `src/readers/ShellReader.mjs` and `src/readers/ScriptReader.mjs` turn a caught call into facts. `src/Belt.mjs` selects stations according to the fact type and stops at the first station with a decision for each fact.
 
-Station order matters. Shell calls first check background work and quoted mentions, then endless follow commands and pauses. Script calls first check quoted mentions and timeout-as-deadline, then intervals and pauses. Poll calls check whether a script from the same caller is running before rejecting a poll with no running script. A call with several facts is blocked if any fact is blocked.
+Station order matters. Shell calls first check background work and quoted mentions, then endless follow commands and pauses. Script calls first check quoted mentions and timeout-as-deadline, then intervals and pauses. Poll calls check whether a REPL, Serena, or Gitea call from the same caller is running, or whether a Serena or Gitea result just finished, before rejecting an empty poll. A call with several facts is blocked if any fact is blocked.
 
 ## Current rules
 

@@ -10,15 +10,19 @@ const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
 const DIR = mkdtempSync(join(tmpdir(), 'wait-guard-test-'));
 const B = String.fromCharCode(96);
 const T0 = 1700000000000;
-const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow'; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr}; };
+const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow', reason = ''; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; reason = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecisionReason) || ''; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr, reason}; };
 const R = (code, sid, id) => Object.assign({hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 't', tool_input: {code}}, id ? {tool_use_id: id} : {});
 // The end of a script: PostToolUse REPL (also for a script that throws), same tool_use_id as its PreToolUse. Measured live 2026-12-18 12:53.
 const RP = (sid, id, ev) => Object.assign({hook_event_name: ev || 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_input: {code: 'log(1)'}, tool_response: {code: 'log(1)', result: 'ok', stdout: '', stderr: ''}}, id ? {tool_use_id: id} : {});
-const MAX = 7200000;
+const MAX = 900000; // scriptMaxMs: 15 min = the REPL limit (600 s) plus margin. Issue #34, 2026-12-20: was 7200000 (2 h).
 const S = (tool, command, bg) => ({hook_event_name: 'PreToolUse', tool_name: tool, session_id: 't', tool_input: Object.assign({command}, bg ? {run_in_background: true} : {})});
 const sh = (cmd) => '$' + B + cmd + B;
 const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
+const M = (tool, sid, id, hook = 'PreToolUse') => ({hook_event_name: hook, tool_name: tool, session_id: sid, tool_use_id: id, tool_input: {}});
 const PP = (sid, response) => ({hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}, tool_response: response});
+// Async REPL (measured live 2026-12-19): the call returns "(dispatched #N)" at dispatch; the settle arrives later inside a Poll result.
+const RD = (sid, id, number) => ({hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: {code: 'log(1)'}, tool_response: '(dispatched #' + number + ')'});
+const EV = (number) => '<event nonce="XyZ" kind="repl-eval" at="2026-12-19T22:00:02.000Z" eval="' + number + '" ms="1400" status="settled">\n<result>{ ok: true }</result>\n</event>';
 // Real Poll result texts (shape copied from this session's Poll results).
 const SETTLED = '<system>authentic event nonces for this delivery: AbC</system>\n<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:05.272Z" eval="1016" ms="16669" status="settled">\n<result>{ ok: true }</result>\n</event>';
 const PENDING = '<event nonce="XyZ" kind="task-notification" at="2026-12-18T09:51:20.105Z">agent finished</event>\n<event nonce="XyZ" kind="repl-status" at="2026-12-18T09:51:49.446Z" pending="1">no output yet — 1 eval pending: #1016 running for 0s. Poll again to keep waiting.</event>';
@@ -56,7 +60,7 @@ const cases = [
   ['REPL loop elsewhere, short sleep after it (braced loop)', R('for (const x of xs) { log(x); }\nawait sleep(3000);'), 'allow'],
   ['REPL .then on an agent call, short sleep after it', R('tools.Agent(a).then(r => log(r));\nawait sleep(3000);'), 'allow'],
   ['REPL loop of curl calls, then a short shell sleep after it', R('for (const u of urls) { await ' + sh('curl -s x') + '; }\nawait ' + sh('sleep 3') + ';'), 'allow'],
-  ['REPL short shell sleep inside a braced loop', R('for (let i = 0; i < 9; i++) { if (ok()) break; await ' + sh('sleep 2') + '; }'), 'deny'],
+  ['REPL bounded short shell sleeps total 18 s', R('for (let i = 0; i < 9; i++) { if (ok()) break; await ' + sh('sleep 2') + '; }'), 'allow'],
   ['REPL short sleep after a nested block inside the loop', R('while (!ok) { if (a) { log(1); } await sleep(2000); ok = check(); }'), 'deny'],
   ['Bash sleep 120', S('Bash', 'sleep 120'), 'deny'],
   ['Bash short sleep then ls', S('Bash', 'sleep 2 && ls'), 'allow'],
@@ -119,44 +123,131 @@ const cases = [
 ];
 
 const A = (o, agent_id) => Object.assign(o, {agent_id});
+const SS = (tool, command, sid, bg) => Object.assign(S(tool, command, bg), {session_id: sid});
+// Synapse durable jobs (issue #35): a status read is a Poll of the job it names. Reply shape read from real Synapse sessions.
+const JC = (op, sid, hook, extra, id) => Object.assign({hook_event_name: hook || 'PreToolUse', tool_name: 'mcp__synapse__shell', session_id: sid, tool_use_id: op + sid, tool_input: Object.assign({operation: op, job_id: id || 'j1'}, op === 'start' ? {command: 'sleep', args: ['300']} : {})}, extra);
+const JR = (op, sid, status, id) => JC(op, sid, 'PostToolUse', {tool_response: JSON.stringify({operation: op, [op]: {job: {job_id: id || 'j1', status}}})}, id);
+// Issue #118: the logs are one per UTC day (#38), and a chain of pauses (#83) runs across midnight as it does within a day.
+const MIDNIGHT = Date.parse('2027-01-16T00:00:00Z');
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
-  ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
-  ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
+  // Issue #117: a script END is never a delivery. The hook fires when the script settles and the result reaches the model in a later Poll reply,
+  // so a Poll after an END is allowed until a Poll reply (COLLECT) is recorded at or after it, and a wait after that.
+  ['issue #117: script ended, nothing collected it: a later Poll is allowed, a wait once a Poll reply collected it (was deny: sync END = END + delivery)', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'allow'], [PP('q3', {content: SETTLED}), T0 + 15100, 'allow'], [P('q3'), T0 + 16000, 'deny']]],
+  // Issue #117 known answers (synthetic times, START at T0).
+  ['issue #117 (a): status-only Poll reply, then the end, then a Poll: allowed once, a wait after its collection', [[R('log(1)', 'i117a', 'a'), T0, 'allow'], [PP('i117a', {content: PENDING}), T0 + 3500, 'allow'], [RP('i117a', 'a'), T0 + 5500, 'allow'], [P('i117a'), T0 + 7300, 'allow'], [PP('i117a', {content: SETTLED}), T0 + 7400, 'allow'], [P('i117a'), T0 + 9000, 'deny']]],
+  ['issue #117 (b): the Poll reply that carries the settle comes right after the end: the next Poll is a wait', [[R('log(1)', 'i117b', 'a'), T0, 'allow'], [RP('i117b', 'a'), T0 + 3800, 'allow'], [PP('i117b', {content: SETTLED}), T0 + 3900, 'allow'], [P('i117b'), T0 + 10000, 'deny']]],
+  ['issue #117 (c): a script that ended after 0.3 s and no Poll since: one Poll is allowed, the next after its collection is a wait', [[R('log(1)', 'i117c', 'a'), T0, 'allow'], [RP('i117c', 'a'), T0 + 300, 'allow'], [P('i117c'), T0 + 5000, 'allow'], [PP('i117c', {content: SETTLED}), T0 + 5100, 'allow'], [P('i117c'), T0 + 6000, 'deny']]],
+  ['a script that reports failure also ends (PostToolUseFailure); issue #117: its Poll is allowed until a Poll reply collects it (was deny)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'allow'], [PP('q4', {content: SETTLED}), T0 + 5100, 'allow'], [P('q4'), T0 + 6000, 'deny']]],
   ['script still running after 11 minutes: the Poll keeps waiting', [[R('log(1)', 'q5', 'a'), T0, 'allow'], [P('q5'), T0 + 660000, 'allow']]],
-  ['a start with no end is forgotten after 2 hours', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
-  ['a forgotten start does not come back with a new script', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
-  ['two scripts: the first ends, the second still runs', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [P('q8'), T0 + 3500, 'deny']]],
-  ['two scripts ending in the other order', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [P('q9'), T0 + 3500, 'deny']]],
+  ['a start with no end is forgotten after 15 minutes (issue #34: was 2 hours, the REPL stops a script at 10 minutes)', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
+  ['issue #34: a start with no end counts as running at 14 minutes and is forgotten at 16 minutes (was allowed until 2 hours)', [[R('log(1)', 'i34a', 'a'), T0, 'allow'], [P('i34a'), T0 + 14 * 60000, 'allow'], [P('i34a'), T0 + 16 * 60000, 'deny']]],
+  ['issue #34: a dispatched script with no settle counts as running at 14 minutes and is forgotten at 16 minutes (was allowed until 2 hours)', [[R('log(1)', 'i34b', 'a'), T0, 'allow'], [RD('i34b', 'a', 7), T0 + 200, 'allow'], [P('i34b'), T0 + 14 * 60000, 'allow'], [P('i34b'), T0 + 16 * 60000, 'deny']]],
+  ['a forgotten start does not come back with a new script (issue #117: the end of the new script is collected first)', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [PP('q7', {content: SETTLED}), T0 + MAX + 7000, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
+  ['two scripts: the first ends, the second still runs; issue #117: after both ends a Poll is allowed until a Poll reply collects them (was deny)', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [P('q8'), T0 + 3500, 'allow'], [PP('q8', {content: SETTLED}), T0 + 3600, 'allow'], [P('q8'), T0 + 4000, 'deny']]],
+  ['two scripts ending in the other order; issue #117: after both ends a Poll is allowed until a Poll reply collects them (was deny)', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [P('q9'), T0 + 3500, 'allow'], [PP('q9', {content: SETTLED}), T0 + 3600, 'allow'], [P('q9'), T0 + 4000, 'deny']]],
   ['the same end seen twice counts once', [[R('log(1)', 'q10', 'a'), T0, 'allow'], [R('log(2)', 'q10', 'b'), T0 + 100, 'allow'], [RP('q10', 'a'), T0 + 2000, 'allow'], [RP('q10', 'a'), T0 + 2100, 'allow'], [P('q10'), T0 + 2500, 'allow']]],
   ['an end for an unknown script changes nothing', [[R('log(1)', 'q11', 'a'), T0, 'allow'], [RP('q11', 'zzz'), T0 + 2000, 'allow'], [P('q11'), T0 + 2500, 'allow']]],
   ['a blocked REPL does not open a Poll', [[R('await sleep(60000)', 'q12', 'a'), T0, 'deny'], [P('q12'), T0 + 500, 'deny']]],
   ['sessions are separate', [[R('log(1)', 'q13', 'a'), T0, 'allow'], [P('q14'), T0 + 500, 'deny'], [P('q13'), T0 + 700, 'allow']]],
   ['a new REPL after an ended one opens Poll again', [[R('log(1)', 'q15', 'a'), T0, 'allow'], [RP('q15', 'a'), T0 + 1000, 'allow'], [R('log(2)', 'q15', 'b'), T0 + 5000, 'allow'], [P('q15'), T0 + 5500, 'allow']]],
-  ['two agents in one session are separate callers (agent_id)', [[A(R('log(1)', 'q20', 'a'), 'agA'), T0, 'allow'], [A(R('log(2)', 'q20', 'b'), 'agB'), T0 + 100, 'allow'], [A(RP('q20', 'b'), 'agB'), T0 + 3000, 'allow'], [A(P('q20'), 'agA'), T0 + 3500, 'allow'], [A(P('q20'), 'agB'), T0 + 4000, 'deny']]],
+  ['two agents in one session are separate callers (agent_id); issue #117: a collection of one agent does not deliver the end of the other', [[A(R('log(1)', 'q20', 'a'), 'agA'), T0, 'allow'], [A(R('log(2)', 'q20', 'b'), 'agB'), T0 + 100, 'allow'], [A(RP('q20', 'b'), 'agB'), T0 + 3000, 'allow'], [A(P('q20'), 'agA'), T0 + 3500, 'allow'], [A(PP('q20', {content: SETTLED}), 'agA'), T0 + 3600, 'allow'], [A(P('q20'), 'agB'), T0 + 3650, 'allow'], [A(PP('q20', {content: SETTLED}), 'agB'), T0 + 3700, 'allow'], [A(P('q20'), 'agB'), T0 + 4000, 'deny']]],
   ['the end of an agent script does not end a main-session script with the same id', [[R('log(1)', 'q22', 'a'), T0, 'allow'], [A(RP('q22', 'a'), 'agC'), T0 + 1000, 'allow'], [P('q22'), T0 + 1500, 'allow']]],
   ['the main session does not ride on an agent script', [[A(R('log(1)', 'q23', 'a'), 'agD'), T0, 'allow'], [P('q23'), T0 + 500, 'deny']]],
   ['Poll replies change nothing: a "settled" event text does not end a script', [[R('log(1)', 'q30', 'a'), T0, 'allow'], [PP('q30', {content: SETTLED}), T0 + 1000, 'allow'], [P('q30'), T0 + 1500, 'allow']]],
   ['Poll replies change nothing: a status line with pending 0 does not end a script', [[R('log(1)', 'q31', 'a'), T0, 'allow'], [PP('q31', {content: PENDING.replace('pending="1"', 'pending="0"')}), T0 + 1000, 'allow'], [P('q31'), T0 + 1500, 'allow']]],
   ['Poll replies change nothing: a status line with pending 1 does not open a Poll', [[PP('q32', {content: PENDING}), T0, 'allow'], [P('q32'), T0 + 500, 'deny']]],
-  ['old-style calls without tool_use_id still pair', [[R('log(1)', 'q33'), T0, 'allow'], [P('q33'), T0 + 500, 'allow'], [RP('q33'), T0 + 1000, 'allow'], [P('q33'), T0 + 5000, 'deny']]],
+  ['old-style calls without tool_use_id still pair; issue #117: the end is undelivered until a Poll reply collects it (was deny)', [[R('log(1)', 'q33'), T0, 'allow'], [P('q33'), T0 + 500, 'allow'], [RP('q33'), T0 + 1000, 'allow'], [P('q33'), T0 + 5000, 'allow'], [PP('q33', {content: SETTLED}), T0 + 5100, 'allow'], [P('q33'), T0 + 6000, 'deny']]],
   // Measured live 13:13: a 6 ms script ended 48 ms before the hook saw the Poll sent in the same reply.
   ['a fast script that ended before its own Poll: the Poll still delivers the result', [[R('log(1)', 'q35', 'a'), T0, 'allow'], [RP('q35', 'a'), T0 + 100, 'allow'], [P('q35'), T0 + 150, 'allow']]],
-  ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['the same-reply allowance lasts 3 s from the script start (end already collected; issue #117)', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [PP('q36', {content: SETTLED}), T0 + 150, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['issue #117: a script end is no delivery: a Poll after 3 s is still allowed until a Poll reply collects it (was deny: sync END = END + delivery)', [[R('log(1)', 'q37', 'a'), T0, 'allow'], [RP('q37', 'a'), T0 + 100, 'allow'], [P('q37'), T0 + 2900, 'allow'], [P('q37'), T0 + 3100, 'allow'], [P('q37'), T0 + 360000, 'allow'], [PP('q37', {content: SETTLED}), T0 + 361000, 'allow'], [P('q37'), T0 + 362000, 'deny']]],
+  ['async: a dispatch receipt does not end the script', [[R('log(1)', 'q40', 'a'), T0, 'allow'], [RD('q40', 'a', 7), T0 + 200, 'allow'], [P('q40'), T0 + 20000, 'allow']]],
+  ['async: a Poll result that only says running delivers nothing', [[R('log(1)', 'q41', 'a'), T0, 'allow'], [RD('q41', 'a', 7), T0 + 200, 'allow'], [PP('q41', {content: PENDING}), T0 + 1100, 'allow'], [P('q41'), T0 + 20000, 'allow']]],
+  ['async: the Poll result that carries the settle delivers the script', [[R('log(1)', 'q42', 'a'), T0, 'allow'], [RD('q42', 'a', 7), T0 + 200, 'allow'], [PP('q42', {content: EV(7)}), T0 + 20000, 'allow'], [P('q42'), T0 + 30000, 'deny']]],
+  ['async: the settle of another script leaves it running', [[R('log(1)', 'q43', 'a'), T0, 'allow'], [RD('q43', 'a', 7), T0 + 200, 'allow'], [PP('q43', {content: EV(8)}), T0 + 20000, 'allow'], [P('q43'), T0 + 30000, 'allow']]],
+  ['async: a script that never settles is forgotten after 15 minutes (issue #34: was 2 hours)', [[R('log(1)', 'q44', 'a'), T0, 'allow'], [RD('q44', 'a', 7), T0 + 200, 'allow'], [P('q44'), T0 + MAX - 1000, 'allow'], [P('q44'), T0 + MAX + 1000, 'deny']]],
+  ['Serena call can deliver through Poll while running', [[M('mcp__serena__find_symbol', 'm1', 'a'), T0, 'allow'], [P('m1'), T0 + 5000, 'allow']]],
+  ['Gitea result can be collected after a slow call ends', [[M('mcp__gitea__get_issue', 'm2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm2', 'a', 'PostToolUse'), T0 + 10000, 'allow'], [P('m2'), T0 + 10100, 'allow'], [P('m2'), T0 + 13100, 'deny']]],
+  ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
+  ['parallel MCP calls keep Poll open until all finish', [[M('mcp__serena__find_symbol', 'm4', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b'), T0 + 100, 'allow'], [M('mcp__serena__find_symbol', 'm4', 'a', 'PostToolUse'), T0 + 5000, 'allow'], [P('m4'), T0 + 6000, 'allow'], [M('mcp__gitea__get_issue', 'm4', 'b', 'PostToolUse'), T0 + 10000, 'allow'], [P('m4'), T0 + 14000, 'deny']]],
+  ['another caller cannot collect MCP results', [[M('mcp__serena__find_symbol', 'm5', 'a'), T0, 'allow'], [P('m5-other'), T0 + 100, 'deny']]],
+  ['an unmatched MCP end cannot open Poll', [[M('mcp__gitea__get_issue', 'edge1', 'a', 'PostToolUse'), T0, 'allow'], [P('edge1'), T0 + 100, 'deny']]],
+  ['a duplicate MCP end cannot renew Poll delivery', [[M('mcp__gitea__get_issue', 'edge2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'edge2', 'a', 'PostToolUse'), T0 + 100, 'allow'], [M('mcp__gitea__get_issue', 'edge2', 'a', 'PostToolUse'), T0 + 5000, 'allow'], [P('edge2'), T0 + 5100, 'deny']]],
+  ['lookalike MCP prefix cannot open Poll', [[M('mcp__serena_fake__find_symbol', 'edge3', 'a'), T0, 'allow'], [P('edge3'), T0 + 100, 'deny']]],
+  ['untracked MCP server cannot open Poll', [[M('mcp__github__get_issue', 'edge4', 'a'), T0, 'allow'], [P('edge4'), T0 + 100, 'deny']]],
+  ['MCP result cannot cross agent identity', [[A(M('mcp__serena__find_symbol', 'edge5', 'a'), 'agentA'), T0, 'allow'], [A(P('edge5'), 'agentB'), T0 + 100, 'deny']]],
+  ['MCP result cannot cross transcript identity', [[Object.assign(M('mcp__serena__find_symbol', 'edge6', 'a'), {transcript_path: 'first'}), T0, 'allow'], [Object.assign(P('edge6'), {transcript_path: 'second'}), T0 + 100, 'deny']]],
+  ['a stale MCP start cannot hold Poll open beyond 15 minutes (issue #34: was 2 hours)', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
+  ['an MCP call without a session ID cannot open Poll', [[M('mcp__serena__find_symbol', '', 'a'), T0, 'allow'], [P('edge8'), T0 + 100, 'deny']]],
+  // Issue #35: a status read of a Synapse durable job is a Poll of the job it names. It is a wait only after this caller received
+  // that job's end. A job this caller has no record of passes (fail open).
+  ['synapse job: start, then status', [[JC('start', 'sj1'), T0, 'allow'], [JR('start', 'sj1', 'running'), T0 + 200, 'allow'], [JC('status', 'sj1'), T0 + 10000, 'allow']]],
+  ['synapse job: three status reads while it runs', [[JC('start', 'sj2'), T0, 'allow'], [JR('start', 'sj2', 'running'), T0 + 200, 'allow'], [JC('status', 'sj2'), T0 + 10000, 'allow'], [JR('status', 'sj2', 'running'), T0 + 10100, 'allow'], [JC('status', 'sj2'), T0 + 20000, 'allow'], [JR('status', 'sj2', 'running'), T0 + 20100, 'allow'], [JC('status', 'sj2'), T0 + 30000, 'allow']]],
+  ['synapse job: a status read after the finished reply is a wait', [[JC('start', 'sj3'), T0, 'allow'], [JR('start', 'sj3', 'running'), T0 + 200, 'allow'], [JC('status', 'sj3'), T0 + 10000, 'allow'], [JR('status', 'sj3', 'ok'), T0 + 10100, 'allow'], [JC('status', 'sj3'), T0 + 20000, 'deny']]],
+  ['synapse job: a status read of an unknown job passes (fail open)', [[JC('status', 'sj4'), T0, 'allow']]],
+  ["synapse job: another caller's job is unknown to it, and passes until that caller saw it end", [[JC('start', 'sj5'), T0, 'allow'], [JR('start', 'sj5', 'running'), T0 + 200, 'allow'], [JC('status', 'sj5-other'), T0 + 10000, 'allow'], [JR('status', 'sj5-other', 'ok'), T0 + 10100, 'allow'], [JC('status', 'sj5-other'), T0 + 20000, 'deny'], [JC('status', 'sj5'), T0 + 20100, 'allow']]],
+  ['synapse job: job A ended, job B running: a status read of A is a wait and of B is allowed', [[JC('start', 'sj6', 0, 0, 'jA'), T0, 'allow'], [JR('start', 'sj6', 'running', 'jA'), T0 + 200, 'allow'], [JC('start', 'sj6', 0, 0, 'jB'), T0 + 300, 'allow'], [JR('start', 'sj6', 'running', 'jB'), T0 + 400, 'allow'], [JR('status', 'sj6', 'ok', 'jA'), T0 + 10000, 'allow'], [JC('status', 'sj6', 0, 0, 'jA'), T0 + 10100, 'deny'], [JC('status', 'sj6', 0, 0, 'jB'), T0 + 10200, 'allow']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
+  // Issue 83 (2026-12-19): pauses split over several calls of one caller add up while the calls follow each other (15 s at most between one pause's end and the next call).
+  ['3 REPL sleep(25000) calls back to back: the second already reaches 30 s', [[R('await sleep(25000)', 'p1', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p1', 'b'), T0, 'deny'], [R('await sleep(25000)', 'p1', 'c'), T0, 'deny']]],
+  ['3 Bash sleep 25 calls back to back: the second already reaches 30 s', [[SS('Bash', 'sleep 25', 'p2'), T0, 'allow'], [SS('Bash', 'sleep 25', 'p2'), T0, 'deny'], [SS('Bash', 'sleep 25', 'p2'), T0, 'deny']]],
+  ['sleep 25 / git status / sleep 25 / git status / sleep 25: every later sleep is denied (calls spaced like real ones)', [[SS('Bash', 'sleep 25', 'p3'), T0, 'allow'], [SS('Bash', 'git status', 'p3'), T0 + 26000, 'allow'], [SS('Bash', 'sleep 25', 'p3'), T0 + 27000, 'deny'], [SS('Bash', 'git status', 'p3'), T0 + 28000, 'allow'], [SS('Bash', 'sleep 25', 'p3'), T0 + 29000, 'deny']]],
+  ['5 sleeps of 10 s across REPL, Bash and PowerShell back to back: the third reaches 30 s', [[R('await sleep(10000)', 'p4', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p4'), T0, 'allow'], [SS('PowerShell', 'Start-Sleep 10', 'p4'), T0, 'deny'], [R('await sleep(10000)', 'p4', 'b'), T0, 'deny'], [SS('Bash', 'sleep 10', 'p4'), T0, 'deny']]],
+  ['3 sleeps of 10 s, each starting 1 s after the one before ended: the third reaches 30 s', [[R('await sleep(10000)', 'p5', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p5'), T0 + 11000, 'allow'], [SS('PowerShell', 'Start-Sleep 10', 'p5'), T0 + 22000, 'deny']]],
+  ['two sleeps of 10 s with 60 s between the end of the first and the start of the second do not add up', [[R('await sleep(10000)', 'p6', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p6'), T0 + 70000, 'allow']]],
+  ['the chain holds when the next call starts exactly 15 s after the pause ended', [[SS('Bash', 'sleep 20', 'p7'), T0, 'allow'], [SS('Bash', 'sleep 20', 'p7'), T0 + 35000, 'deny']]],
+  ['the chain is broken when the next call starts 15.001 s after the pause ended', [[SS('Bash', 'sleep 20', 'p8'), T0, 'allow'], [SS('Bash', 'sleep 20', 'p8'), T0 + 35001, 'allow']]],
+  ['the sum stops at the limit: 25 s then 4 s is 29 s, then 1 s more is 30 s', [[SS('Bash', 'sleep 25', 'p9'), T0, 'allow'], [SS('Bash', 'sleep 4', 'p9'), T0, 'allow'], [SS('Bash', 'sleep 1', 'p9'), T0, 'deny']]],
+  ['another session does not add', [[R('await sleep(25000)', 'p10', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p10other', 'a'), T0, 'allow']]],
+  ['another agent in the same session does not add', [[R('await sleep(25000)', 'p11', 'a'), T0, 'allow'], [A(R('await sleep(25000)', 'p11', 'b'), 'agP'), T0, 'allow']]],
+  ['two sleeps of 5 s are 10 s', [[SS('Bash', 'sleep 5', 'p12'), T0, 'allow'], [SS('Bash', 'sleep 5', 'p12'), T0, 'allow']]],
+  ['pauses of background jobs do not add up', [[SS('Bash', 'sleep 25', 'p13', true), T0, 'allow'], [SS('Bash', 'sleep 25', 'p13', true), T0, 'allow'], [SS('Bash', 'sleep 25', 'p13'), T0, 'allow']]],
+  ['a denied pause is not filed', [[SS('Bash', 'sleep 60', 'p14'), T0, 'deny'], [SS('Bash', 'sleep 25', 'p14'), T0, 'allow']]],
+  ['a pause that ended long ago does not count: 25 s, then 25 s two minutes later', [[R('await sleep(25000)', 'p15', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p15', 'b'), T0 + 145000, 'allow']]],
+  ['filed pauses do not change a Poll: the script ended and a Poll reply collected its end, a later Poll is a wait (issue #117)', [[R('await sleep(5000)', 'p16', 'a'), T0, 'allow'], [P('p16'), T0 + 500, 'allow'], [RP('p16', 'a'), T0 + 9000, 'allow'], [PP('p16', {content: SETTLED}), T0 + 9500, 'allow'], [P('p16'), T0 + 15000, 'deny']]],
+  // Issue #118 (2026-12-20): the pauses of the day before count. Every case files its first pause in the last seconds of 2027-01-15 (UTC).
+  ['pause chain across UTC midnight: 20 s that ends at 00:00:00, then 25 s with no gap, is 45 s', [[SS('Bash', 'sleep 20', 'pm1'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm1'), MIDNIGHT, 'deny']]],
+  ['pause chain across UTC midnight: the next call starting exactly 15 s after the pause ended still chains', [[SS('Bash', 'sleep 20', 'pm2'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm2'), MIDNIGHT + 15000, 'deny']]],
+  ['pause chain across UTC midnight: a gap of 20 s breaks the chain', [[SS('Bash', 'sleep 20', 'pm3'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm3'), MIDNIGHT + 20000, 'allow']]],
+  ['pause chain across UTC midnight: three pauses of 10 s, one before midnight and two after it, reach 30 s', [[SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT - 10000, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT + 10000, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [
   ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
   ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
+  ['a 700 KB Poll reply of settled events answers within 3 s', PP('q92', {content: '<event kind="repl-eval" eval="1" status="settled">'.repeat(14000)}), 3000],
   ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
 ];
 let fail = 0, n = 0;
-for (const [name, input, want] of cases) { n++; const g = run(input); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
+// Pauses of one caller add up across calls (issue 83), so every single case is a caller of its own.
+const alone = (input, k) => input.session_id === 't' ? Object.assign({}, input, {session_id: 'single' + k}) : input;
+for (const [name, input, want] of cases) { n++; const g = run(alone(input, n)); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
 for (const [name, steps] of sequences) { n++; const got = steps.map(([inp, at]) => run(inp, at)); const ok = got.every((g, k) => g.d === steps[k][2] && g.code === 0); if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got.map(g => g.d).join(',') + (ok ? '' : ' (want ' + steps.map(s => s[2]).join(',') + ')')); }
-for (const [name, input, limit] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === 'allow' && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
+// #121: REPL globals and destructured shell tools follow the same policy as tools.Bash.
+for (const [code, want] of [
+  ["await Bash({command: 'sleep 60'})", 'deny'],
+  ["await PowerShell({command: 'Start-Sleep 60'})", 'deny'],
+  ["const { Bash: b } = tools; await b({command: 'sleep 60'})", 'deny'],
+  ["const { Bash } = tools; await Bash({command: 'sleep 60'})", 'deny'],
+  ["await Bash({command: 'git status'})", 'allow'],
+  ["function Bash(x){return x}; Bash({command:'sleep 60'})", 'allow'],
+  ["const Bash = x => x; await Bash({command:'sleep 60'})", 'allow'],
+]) {
+  const g = run(alone(R(code), ++n));
+  const ok = g.code === 0 && g.d === want && (want === 'allow' || g.reason.includes('[station: LongPause]'));
+  if (!ok) fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + code + ' -> ' + g.d + (ok ? '' : ' ' + g.reason));
+}
+
+// The reason of a deny by the sum names the station, the running total and the number of calls.
+for (const [name, sid, commands, want] of [
+  ['sum deny reason: two pauses of 25 s', 'why1', ['sleep 25', 'sleep 25'], '[station: LongPause] pauses add up to 50 s across 2 calls'],
+  ['sum deny reason: three pauses of 10 s', 'why2', ['sleep 10', 'sleep 10', 'sleep 10'], '[station: LongPause] pauses add up to 30 s across 3 calls'],
+]) { n++; const got = commands.map(c => run(SS('Bash', c, sid), T0)); const last = got[got.length - 1]; const ok = got.slice(0, -1).every(g => g.d === 'allow') && last.d === 'deny' && last.reason.includes(want) && last.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + last.d + (ok ? '' : ' (want "' + want + '", got "' + last.reason.slice(-90) + '")')); }
+for (const [name, input, limit, want = 'allow'] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === want && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
 // Several hook processes at the same instant (an agent sends several REPL calls in one reply): no start and no end may be lost.
 const par = (inputs, at) => Promise.all(inputs.map(inp => new Promise(res => { const p = spawn(process.execPath, [HOOK], {env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at)})}); p.on('close', res); p.stdin.end(JSON.stringify(inp)); })));
 let wrong = 0;
@@ -164,7 +255,7 @@ for (let k = 0; k < 10; k++) {
   const sid = 'par' + k; const ids = [1, 2, 3, 4, 5, 6, 7, 8].map(i => 'c' + i);
   await par(ids.map(id => R('log(1)', sid, id)), T0);
   await par(ids.slice(0, 7).map(id => RP(sid, id)), T0 + 1000);
-  const a = run(P(sid), T0 + 2000).d; run(RP(sid, 'c8'), T0 + 3000); const b = run(P(sid), T0 + 4000).d;
+  const a = run(P(sid), T0 + 2000).d; run(RP(sid, 'c8'), T0 + 3000); run(PP(sid, {content: SETTLED}), T0 + 3500); const b = run(P(sid), T0 + 4000).d;
   if (a !== 'allow' || b !== 'deny') wrong++;
 }
 n++; if (wrong) fail++; console.log((wrong ? 'FAIL ' : 'PASS ') + 'eight scripts start at the same instant, seven end at the same instant: nothing lost (10 rounds)' + (wrong ? ' -> ' + wrong + ' rounds wrong' : ''));

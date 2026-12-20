@@ -3,23 +3,45 @@
   "maxDepth": 64,
   "maxExpansionChars": 2097152,
   "previewChars": 300,
+  "firstWordChars": 40,
   "unknownLines": 20,
   "unknownBytes": 1048576,
   "maxHelperSteps": 180000,
+  "maxLoopSteps": 100000,
+  "scriptFileMaxBytes": 65536,
   "pollTool": "Poll",
   "scriptTool": "REPL",
+  "pollSources": ["mcp__serena__", "mcp__gitea__"],
   "powerShellTool": "PowerShell",
   "waitMs": 30000,
   "intervalMs": 5000,
-  "scriptMaxMs": 7200000,
+  "heartbeatCalls": ["console.log", "console.info", "console.error", "log", "self.log", "process.stdout.write", "process.stderr.write", "Date.now", "performance.now", "Math.round", "Math.floor", "String", "toFixed", "padStart"],
+  "scriptMaxMs": 900000,
   "pairMs": 3000,
+  "chainGapMs": 15000,
+  "pauseTailBytes": 16384,
+  "pauseRows": 200,
+  "undeliveredMs": 600000,
   "prefixChars": 36,
   "hashChars": 16,
   "recordFields": 3,
-  "records": { "script": "START", "script-end": "END" },
+  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE", "pause": "PAUSE", "job-start": "JOB_START", "job-end": "JOB_END" },
+  "replAsync": {
+    "dispatched": "^\\s*\\(dispatched #(\\d{1,12})\\)\\s*$",
+    "event": "<event\\b[^<>]{0,512}>",
+    "settled": ["\\skind=\"repl-eval\"", "\\sstatus=\"settled\""],
+    "number": "\\seval=\"(\\d{1,12})\""
+  },
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],
+  "backgroundValues": [true, "true"],
+  "reasons": {
+    "PauseInLoop": {
+      "known": "{rounds} rounds × {pause} s = {total} s reaches the {limit} s limit",
+      "unknown": "the number of rounds is unknown"
+    }
+  },
   "clock": {
     "tools": [
       "REPL", "Bash", "PowerShell", "mcp__serena__execute_shell_command",
@@ -47,7 +69,12 @@
     "mcp__synapse__shell": {
       "field": "command", "args": "args", "kind": "shell",
       "background": { "operation": "start", "execution_mode": "durable" },
-      "ignore": { "operation": ["status", "cancel"] }
+      "ignore": { "operation": ["status", "cancel"] },
+      "job": {
+        "operation": "operation", "default": "run", "starts": ["start", "run"], "poll": "status", "id": "job_id",
+        "record": "job", "state": "status",
+        "ended": ["ok", "exit_nonzero", "cancelled", "timed_out"]
+      }
     },
     "mcp__ide__executeCode": { "field": "code", "kind": "inline", "interpreter": "python" },
     "mcp__synapse__browser_wait": {
@@ -55,26 +82,45 @@
     }
   },
   "signs": [
-    "sleep", "Start-Sleep", "Thread.Sleep", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
+    "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection", "lowSpeedTime",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
-    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait"
+    "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait",
+    "ConnectTimeout", "Task]::Delay", "nodemon",
+    "dev", "vite", "serve", "http-server", "http.server", "pause", "Read-Host", "less"
   ],
-  "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
+  "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS|\\bfor\\s*\\(\\s*;\\s*;\\s*\\)|\\bwhile\\s*\\(\\s*\\$?(?:true|1)\\s*\\)|\\}\\s*(?:until|while)\\s*\\(",
   "shapes": {
+    "script tool": "\\b(?:Bash|PowerShell|mcp__serena__execute_shell_command)\\s*\\(|\\}\\s*=\\s*tools\\b",
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
-    "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+"
+    "promise": "\\bnew\\s+promise\\s*\\(|\\bpromise\\s*\\.\\s*(?:any|race)\\s*\\(",
+    "script file": "(?<![\\w.-])(?:bash|sh|zsh|dash|ksh|node\\d*|python[\\d.]*)(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?[^\\s;&|]*\\.(?:sh|bash|js|mjs|cjs|py)(?![\\w.])",
+    "makefile": "(?<![\\w.-])make(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?(?:-f|--file|--makefile)\\s+[^\\s;&|]",
+    "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+",
+    "listener": "(?<![\\w-])(?:nc|ncat|netcat)(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z0-9]*l[a-z0-9]*|--listen)(?![\\w-])",
+    "curl limit": "(?<![\\w-])curl(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z]*m|--max-time)(?![a-z-])",
+    "flock limit": "(?<![\\w-])flock\\s(?:[^;&|\\n]{0,200}\\s)?(?:-w|--wait|--timeout)(?![a-z-])",
+    "read limit": "(?<![\\w-])read\\s(?:[^;&|\\n]{0,200}\\s)?-[a-z]*t(?![a-z-])",
+    "hidden code": "\\b(?:eval|new\\s+function)\\s*\\(|\\b(?:eval|function)\\s*(?:\\)\\s*\\(|\\.\\s*(?:call|apply)\\s*\\()|\\b(?:globalthis|self|window)\\s*\\??\\.\\s*function\\s*\\(|\\b(?:globalthis|self|window|tools)\\s*(?:\\?\\.\\s*)?\\[|\\bawait[\\s(]*\\$\\s*\\(\\s*\\[|\\b(?:atob|buffer\\s*\\.\\s*from|string\\s*\\.\\s*fromcharcode|decodeuricomponent|unescape)\\s*\\("
   },
   "shell": {
     "units": { "us": 0.001, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000 },
     "pauses": ["sleep", "start-sleep", "usleep", "choice", "timeout"],
-    "threadSleep": "thread\\]::sleep$",
-    "inlineCalls": { "time.sleep": "s", "asyncio.sleep": "s", "usleep": "us", "sleep": "s", "settimeout": "ms" },
-    "inlineTimer": "settimeout",
+    "dotnetPause": "(?:thread\\]::sleep|task\\]::delay)$",
+    "asyncPause": "task\\]::delay$",
+    "awaitedPause": "\\.(?:wait|getresult)\\s*\\(",
+    "processWait": "\\.waitforexit$",
+    "inlineCalls": { "time.sleep": "s", "asyncio.sleep": "s", "usleep": "us", "sleep": "s", "settimeout": "ms", "atomics.wait": "ms" },
+    "inlineArgument": { "settimeout": 1, "atomics.wait": 3 },
     "pauseUnits": { "usleep": "us" },
     "multiPause": "sleep",
     "deadline": "timeout",
     "noBreak": "/nobreak",
-    "job": "start-job",
+    "job": ["start-job", "start-threadjob"],
+    "receiveJob": "receive-job",
+    "removeVariable": "remove-variable",
+    "jobFlags": ["-job", "-any", "-force"],
+    "receiveWait": "-wait",
+    "waitJob": "wait-job",
     "cmd": "cmd",
     "commandFlags": { "cmd": "^//?c$", "powershell": "^-(?:c|command)$", "posix": "^-(?=[a-z]*c)[a-z]+$" },
     "sequence": "\\bseq\\s+([^)]*)",
@@ -92,6 +138,9 @@
     "watchTools": ["npm", "pnpm", "yarn", "bun"],
     "watchScript": "watch",
     "watchPattern": "^(?:--watch(?:=.*)?|watch:.+)$",
+    "absolutePath": "^(?:[a-z]:|[\\\\/~$%])",
+    "watchServers": ["nodemon"],
+    "watchQueries": ["--help", "-h", "--version", "-v"],
     "followCommands": [
       { "tools": ["kubectl"], "flag": "wait" },
       { "tools": ["gh"], "prefix": ["run", "watch"] },
@@ -101,15 +150,54 @@
       { "tools": ["docker", "docker-compose", "kubectl", "oc", "podman"], "word": "logs", "pattern": "^(-(?=[a-zA-Z]*f)[a-zA-Z]+|--follow(?:=.*)?)$" },
       { "tools": ["aws"], "prefix": ["logs", "tail"], "flag": "--follow" },
       { "tools": ["get-content", "gc"], "flagPattern": "^-wait(?::\\$true)?$" },
-      { "tools": ["type", "cat"], "powershell": true, "flagPattern": "^-wait(?::\\$true)?$" }
+      { "tools": ["type", "cat"], "powershell": true, "flagPattern": "^-wait(?::\\$true)?$" },
+      { "tools": ["nc", "ncat", "netcat"], "pattern": "^(?:-(?=[a-zA-Z0-9]*[lL])[a-zA-Z0-9]+|--listen)$" }
     ],
+    "endless": {
+      "exempt": ["-h", "--help", "-v", "--version"],
+      "runners": { "npx": { "values": ["-p", "--package", "-c", "--call", "--cache", "--userconfig", "--registry", "--prefix", "-w", "--workspace"] } },
+      "commands": [
+        { "tools": ["npm", "pnpm", "yarn", "bun"], "prefix": ["run", "dev"] },
+        { "tools": ["pnpm", "yarn", "bun"], "prefix": ["dev"] },
+        { "tools": ["vite"], "without": ["build", "optimize"] },
+        { "tools": ["next"], "prefix": ["dev"] },
+        { "tools": ["python", "python3", "py"], "after": { "-m": "http.server" } },
+        { "tools": ["serve", "http-server"] },
+        { "tools": ["pause", "read-host"] },
+        { "tools": ["less"], "has": ["+f"] }
+      ],
+      "inline": { "node": { "pattern": "\\bsetInterval\\s*\\(", "unless": "\\bclearInterval\\b|\\bprocess\\.exit\\b|\\.unref\\s*\\(" } }
+    },
     "probe": ["ping", "ping6", "test-connection"],
     "countFlags": ["-n", "/n", "-c", "-count"],
     "msFlags": ["-m", "-milliseconds", "-ms"],
     "secondFlags": ["-s", "-seconds", "/t", "-t"],
     "forever": ["watch", "waitfor", "wait-job", "wait-process", "inotifywait"],
     "wait": "wait",
-    "timedWait": { "wait-process": "-timeout" },
+    "waiterSuffix": "\\.(?:sh|bash)$",
+    "waiterLimits": { "wait-for-it": ["-t", "--timeout"] },
+    "networkLimits": { "git": ["http.lowspeedtime"] },
+    "startProcess": {
+      "names": ["start-process", "saps", "start"],
+      "wait": "^-wait(?::\\$true)?$",
+      "program": ["-filepath"],
+      "arguments": ["-argumentlist", "-args"],
+      "values": ["-workingdirectory", "-verb", "-windowstyle", "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput", "-credential", "-environment"]
+    },
+    "waiters": ["wait-on", "wait-port", "wait-for-it"],
+    "waiterRunners": ["npx"],
+    "neverEnds": ["yes"],
+    "mayWait": [
+      { "tools": ["curl"], "pattern": "^(?:-[a-z]*m(?![a-z-]).*|--max-time(?:=.*)?)$" },
+      { "tools": ["ping", "ping6"], "pattern": "^-w\\d*$" },
+      { "tools": ["ssh"], "pattern": "connecttimeout=" },
+      { "tools": ["flock"], "pattern": "^(?:-w\\d*|--wait|--timeout)(?:=.*)?$" },
+      { "tools": ["read"], "pattern": "^-[a-z]*t(?![a-z-]).*$" },
+      { "tools": ["wait"], "pattern": "^\\d+$" },
+      { "tools": ["docker", "podman"], "pattern": "^wait$" },
+      { "tools": ["wait-event"] }
+    ],
+    "timedWait": { "wait-process": "-timeout", "wait-job": "-timeout" },
     "foreverFlags": ["-t", "/t", "-continuous"],
     "wrappers": {
       "!": {},
@@ -117,7 +205,9 @@
       "env": { "values": ["-u", "-C", "-S", "--unset", "--chdir", "--split-string"], "switches": ["-i", "--ignore-environment"] },
       "nice": { "values": ["-n", "--adjustment"] },
       "nohup": {},
+      "busybox": {},
       "time": { "values": ["-o", "-f", "--output", "--format"], "switches": ["-p", "-v", "-a"] },
+      "npx": { "values": ["-p", "--package", "--cache", "--registry", "--userconfig"] },
       "command": { "queries": ["-v", "-V"] },
       "stdbuf": { "values": ["-o", "-i", "-e", "--input", "--output", "--error"] },
       "rtk": { "subcommands": ["proxy", "bypass"] },
@@ -126,16 +216,33 @@
       "ssh": { "values": ["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"], "switches": ["-t", "-T", "-n", "-q", "-v"], "remote": true },
       "exec": { "values": ["-a"], "switches": ["-c", "-l"] },
       "setsid": { "switches": ["-f", "-w", "--fork", "--wait"] },
-      "timeout": { "values": ["-k", "-s", "--kill-after", "--signal"], "switches": ["--preserve-status", "--foreground", "-v", "--verbose"] }
+      "timeout": { "values": ["-k", "-s", "--kill-after", "--signal"], "switches": ["--preserve-status", "--foreground", "-v", "--verbose"] },
+      "bunx": { "values": ["-p", "--package", "--cwd", "--env-file", "--minimum-release-age"], "switches": ["--bun", "--no-install"] },
+      "bun": { "subcommands": ["x"], "subcommandRequired": true, "values": ["-p", "--package", "--cwd", "--env-file", "--minimum-release-age"], "switches": ["--bun", "--no-install"] },
+      "pnpm": { "subcommands": ["dlx", "exec"], "subcommandRequired": true, "values": ["--package", "--allow-build", "--minimum-release-age", "--minimum-release-age-exclude", "--cpu", "--os", "--libc", "--filter", "--resume-from"], "switches": ["-c", "--shell-mode", "-s", "--silent", "-r", "--recursive", "--parallel"] },
+      "yarn": { "subcommands": ["dlx", "exec"], "subcommandRequired": true, "values": ["-p", "--package"], "switches": ["-q", "--quiet"] },
+      "pnpx": { "values": ["--package", "--allow-build", "--minimum-release-age", "--minimum-release-age-exclude", "--cpu", "--os", "--libc"], "switches": ["-c", "--shell-mode", "-s", "--silent"] },
+      "npm": { "subcommands": ["exec", "x"], "subcommandRequired": true, "values": ["--package", "-w", "--workspace", "--allow-scripts"], "switches": ["-y", "--yes", "--no", "--workspaces", "--ws", "--include-workspace-root"] }
     },
     "evaluate": ["eval", "invoke-expression", "iex"],
+    "sourcing": ["source", "."],
+    "echoes": ["echo", "printf"],
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
-    "interpreters": { "python": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "php": "-r" },
+    "interpreters": { "python": ["-c"], "node": ["-e", "--eval", "-p", "--print"], "perl": ["-e"], "ruby": ["-e"], "php": ["-r"] },
+    "flagAliases": { "--eval": "-e" },
+    "make": "make",
+    "scriptFiles": {
+      "shell": { "skip": ["-n"] },
+      "node": { "extensions": [".js", ".mjs", ".cjs"], "skip": ["--check", "-c"] },
+      "python": { "extensions": [".py"] },
+      "make": { "flags": ["-f", "--file", "--makefile"], "skip": ["-n", "--dry-run", "--just-print", "--recon", "-C", "--directory"] }
+    },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],
     "tests": [":", "true", "false", "test", "[", "[[", "test-path", "$true", "$false"],
+    "checks": ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "get-process", "get-service", "get-item", "get-childitem", "test-netconnection", "pgrep", "nc"],
     "data": ["echo", "printf", "cat", "git", "rg", "grep", "sed", "ls", "man", "which", "cd", "dir", "copy", "type", "get-help", "select-string", "write-output", "write-host", "set-content", "get-command"]
   },
   "script": {
@@ -150,14 +257,27 @@
     "background": "run_in_background",
     "parallel": ["all", "allSettled"],
     "race": ["any", "race"],
+    "emptyHangs": ["race"],
     "loops": ["while", "for", "do"],
     "iteration": ["map", "reduce", "reduceRight"],
     "references": ["then", "setTimeout"],
     "timers": ["sleep", "setTimeout", "waitForTimeout"],
     "atomic": ["wait", "waitAsync"],
-    "globals": ["self", "globalThis"],
+    "globals": ["self", "globalThis", "window"],
     "regexBefore": ["(", "[", "{", ",", "=", "=>", ":", ";", "?", "!", "&", "|", "+", "-", "*", "%", "~", "<", ">", "return", "throw", "case", "await", "yield", "typeof", "void", "delete", "in", "of", "else", "do"],
     "clock": ["Date", "performance", "hrtime"],
-    "declarations": ["const", "let", "var"]
+    "declarations": ["const", "let", "var"],
+    "controls": ["if", "for", "while", "switch", "catch", "function", "async", "with"],
+    "probes": ["fetch", "exists", "existsSync", "stat", "statSync", "access", "accessSync", "running"],
+    "counters": ["++", "--", "+=", "-="],
+    "forever": ["true", "1"],
+    "exits": ["break", "return", "throw"],
+    "blocks": ["{", "try", "switch", "else", "do", "for", "while", "function", "async", "class"],
+    "evaluators": ["eval"],
+    "constructors": ["Function"],
+    "reflect": "Reflect",
+    "call": "call",
+    "apply": "apply",
+    "decoders": ["atob", "Buffer.from", "String.fromCharCode", "decodeURIComponent", "unescape", "eval", "Function"]
   }
 }
