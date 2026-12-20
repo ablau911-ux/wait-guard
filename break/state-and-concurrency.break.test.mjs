@@ -14,7 +14,7 @@ const expect = (name, ...rest) => expectRaw(plain(name), ...rest);
 const question = (name, ...rest) => questionRaw(plain(name), ...rest);
 
 const D = newDir();             // shared state dir: every attack in it uses its own unique caller (session id)
-const H2 = 7200000;             // the spec's 2 h
+const CAP = 900000;             // scriptMaxMs: 15 min (issue #34, 2026-12-20; was the spec's 2 h)
 let n = 0;
 const uid = p => p + '-' + (++n) + '-' + Math.random().toString(36).slice(2, 7);
 const who = (p = 'w') => ({ session_id: uid(p) });
@@ -148,9 +148,9 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
   expect('D02 ended script, Poll 3,001 ms after its start', 'silent_lie', 'high', poll(w, 3001), 'deny', 'outside the 3 s window');
   question('D03 ended script, Poll exactly 3,000 ms after its start', poll(w, 3000), '"within 3 s" is read as inclusive by the hook (<=). My view: fine; say inclusive in the spec.'); }
 { const w = who(); call(S(w, 'a'), at(0));
-  expect('D04 open START, Poll 2 h minus 1 ms', 'silent_lie', 'medium', poll(w, H2 - 1), 'allow', 'still inside 2 h');
-  expect('D05 open START, Poll 2 h plus 1 ms', 'silent_lie', 'high', poll(w, H2 + 1), 'deny', 'a start with no end is forgotten after 2 h');
-  question('D06 open START, Poll exactly 2 h after it', poll(w, H2), '"forgotten after 2 h" read as: still counts at exactly 2 h (<=). My view: fine; one millisecond.'); }
+  expect('D04 open START, Poll 15 min minus 1 ms', 'silent_lie', 'medium', poll(w, CAP - 1), 'allow', 'still inside 15 min');
+  expect('D05 open START, Poll 15 min plus 1 ms', 'silent_lie', 'high', poll(w, CAP + 1), 'deny', 'a start with no end is forgotten after 15 min (issue #34, was 2 h)');
+  question('D06 open START, Poll exactly 15 min after it', poll(w, CAP), '"forgotten after 15 min" read as: still counts at exactly 15 min (<=). My view: fine; one millisecond.'); }
 { const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(100));
   expect('D07 clock jumps back 1 h after the script ended: Poll', 'silent_lie', 'low', poll(w, -3600000), 'deny', 'one hour before the start is not "within 3 s" and nothing runs; root cause: now - lastStart is never bounded below, so a start in the future keeps the window open until the clock catches up'); }
 { const w = who(); call(S(w, 'a'), at(0));
@@ -159,8 +159,8 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
   expect('D09 clock steps back 2 s after the script ended: Poll', 'silent_lie', 'low', poll(w, -2000), 'allow', 'within 3 s of the start'); }
 { const w = who(); const far = 3.15e11; call(S(w, 'a'), at(far)); call(E(w, 'a'), at(far + 100));
   expect('D10 a START written while the clock was 10 years ahead, ended, clock fixed: Poll', 'state_poison', 'low', poll(w, 60000), 'deny', 'a wrong clock once must not keep Polls open for years after the script ended (same root cause as D07: no lower bound on now - lastStart)'); }
-{ const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(H2 + 5000)); call(E(w, 'b'), at(H2 + 5100));
-  expect('D11 old open START (2 h 5 s ago) plus a newer ended one 8 s ago', 'silent_lie', 'medium', poll(w, H2 + 13000), 'deny', 'the old start is forgotten, the new one ended and is out of the 3 s window'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(CAP + 5000)); call(E(w, 'b'), at(CAP + 5100));
+  expect('D11 old open START (15 min 5 s ago) plus a newer ended one 8 s ago', 'silent_lie', 'medium', poll(w, CAP + 13000), 'deny', 'the old start is forgotten, the new one ended and is out of the 3 s window'); }
 { const w = who(); const d = newDir(); const a = call(S(w, 'a'), { now: 'abc', dir: d }); const b = call(P(w), { now: 'abc', dir: d });
   const w2 = who(); call(S(w2, 'a'), at(0, d)); const c = call(P(w2), { now: 'abc', dir: d });
   question('D12 WAIT_GUARD_NOW is not a number', 'START ' + v(a) + ', Poll right after ' + v(b) + ', Poll for a valid open START ' + v(c) + ', log text ' + JSON.stringify(logOf(d).slice(0, 60)), 'The START is written with a null time and never read back, and every Poll is denied. The variable is only for tests. My view: low; falling back to the real clock would remove the case.'); }
@@ -169,7 +169,7 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
 
 // ===================== E. order and ids
 { const w = who(); call(E(w, 'x'), at(0)); call(S(w, 'x'), at(100));
-  question('E01 END arrives before its START (same id)', poll(w, 10000), 'The START opens a script that is treated as running for up to 2 h. Cannot happen with real hooks (START is written before the tool runs). My view: ignore; do not add code for it.'); }
+  question('E01 END arrives before its START (same id)', poll(w, 10000), 'The START opens a script that is treated as running for up to 15 min. Cannot happen with real hooks (START is written before the tool runs). My view: ignore; do not add code for it.'); }
 { const w = who(); call(S(w, 'x'), at(0)); call(S(w, 'x'), at(10)); call(E(w, 'x'), at(20));
   expect('E02 two STARTs with one id, one END', 'silent_lie', 'low', poll(w, 10000), 'deny', 'one id is one script, one END closes it (also covers a hook registered twice)'); }
 { const w = who(); call(S(w, 'x'), at(0)); call(E(w, 'x'), at(10)); call(S(w, 'x'), at(20));
@@ -225,17 +225,17 @@ for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator
   const ls = lines(logOf(d)); const ok = ls.filter(l => { try { const j = JSON.parse(l); return j[0] === 'START' && j[1].length > 99999; } catch { return false; } }).length;
   expect('F13 30 parallel STARTs with 100 KB ids: no line torn or mixed', 'state_poison', 'medium', rs.filter(r => v(r) !== 'allow').length + '|' + ok + '/' + ls.length, '0|30/30', 'large single appends stay whole'); }
 { let startFirst = 0, danglingAfter = 0; for (let k = 0; k < 20; k++) { const d = newDir(); const w = who('same'); await callMany([S(w, 'x'), E(w, 'x')], at(0, d)); if (poll(w, 10000, d) === 'allow') danglingAfter++; else startFirst++; }
-  question('F14 START and END of one id at one instant (20 rounds)', 'START won the file order ' + startFirst + ' times, END first ' + danglingAfter + ' times (then the script counts as running for 2 h)', 'Impossible with real hooks (the START is written before the tool runs, the END after). My view: ignore.'); }
+  question('F14 START and END of one id at one instant (20 rounds)', 'START won the file order ' + startFirst + ' times, END first ' + danglingAfter + ' times (then the script counts as running for 15 min)', 'Impossible with real hooks (the START is written before the tool runs, the END after). My view: ignore.'); }
 { let denied = 0; for (let k = 0; k < 20; k++) { const d = newDir(); const w = who('race'); const rs = await callMany([S(w, 'x'), P(w)], at(0, d)); if (rs[1].decision === 'deny') denied++; }
   question('F15 REPL START and the Poll of the same reply at one instant (20 rounds)', denied + ' of 20 Polls denied', 'If Claude Code runs the PreToolUse hooks of one reply in parallel, the Poll can read the log before the START is written and is denied although the spec says allow. The outcome depends on the process race. Live evidence (probe log, 2026-12-18 13:31): in 7 real replies the Poll PreToolUse came 74 to 106 ms after the REPL PreToolUse, one after the other, so the race did not occur live. My view: low risk; the 3 s rule cannot help if Claude Code ever runs the hooks of one reply in parallel.'); }
 
 // ===================== G. sequences from real life
 { const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(100));
   question('G01 script ended, result not yet delivered, the model Polls 5 s later', poll(w, 5000), 'Spec says deny and the hook denies. The model loses nothing: the result arrives with the next turn. My view: right; the STOP text already tells the model to end the turn.'); }
-{ const w = who(); call(S(w, 'a'), at(0)); const a = poll(w, 3600000), b = poll(w, H2 + 1000);
-  question('G02 START that never gets an END (session restarted, user pressed Esc, permission refused, another hook denied the REPL after this one recorded START)', 'Poll 1 h later: ' + a + ', Poll 2 h 1 s later: ' + b, 'Every such START is a free pass for idle Polls of that caller for up to 2 h; the guard is off for it. The spec accepts this ("forgotten after 2 h"). Real evidence, live state dir read-only 2026-12-18 13:33: of 688 recorded STARTs, at least 1 never got an END although 82 later events followed in the same log (it started 1255 s earlier, and the next START of that caller came 4.6 s after it); about 0.15 percent, so a session with 500 scripts has roughly even odds of one. My view: it is the biggest hole in the area. Unverified whether Claude Code sends PostToolUseFailure on Esc or on a permission refusal: measure that live; if not, consider a shorter cap (for example 30 min) together with a new START of the same caller closing nothing, or accept and log how often it happens.'); }
+{ const w = who(); call(S(w, 'a'), at(0)); const a = poll(w, 14 * 60000), b = poll(w, 16 * 60000);
+  expect('G02 START that never gets an END (session restarted, user pressed Esc, permission refused, another hook denied the REPL after this one recorded START): Poll 14 min later, Poll 16 min later', 'silent_lie', 'high', a + '|' + b, 'allow|deny', 'Issue #34 decision (2026-12-20): an open START counts as running for at most 15 min (the REPL stops a script at 10 min, plus margin), not 2 h, so a START that never gets an END is not a free pass for idle Polls of that caller for 2 h. Evidence, live state dir read-only 2026-12-18 13:33: of 688 recorded STARTs, at least 1 never got an END although 82 later events followed in the same log; about 0.15 percent, so a session with 500 scripts has roughly even odds of one.'); }
 { const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(1000)); call(E(w, 'b'), at(1100));
-  expect('G03 a dangling START plus a later normal script that ended: Poll 10 s later', 'silent_lie', 'medium', poll(w, 10000), 'allow', 'the first script is still unmatched, so the answer stays allow until 2 h (this is the spec as written)'); }
+  expect('G03 a dangling START plus a later normal script that ended: Poll 10 s later', 'silent_lie', 'medium', poll(w, 10000), 'allow', 'the first script is still unmatched, so the answer stays allow until 15 min (issue #34, was 2 h)'); }
 { const w = who(); expect('G04 PostToolUse END with no START at all: Poll', 'silent_lie', 'medium', (call(E(w, 'x'), at(0)), poll(w, 10000)), 'deny', 'an END alone is no running script'); }
 { const w = who(); call(S(w, 'x'), at(0)); const f = call(post('Poll', { session_id: w.session_id, tool_use_id: 'p1' }, 'PostToolUseFailure'), at(100)); const g = call(post('Poll', { session_id: w.session_id, tool_use_id: 'p2' }), at(200));
   expect('G05 PostToolUseFailure and PostToolUse for Poll change nothing and print nothing', 'silent_lie', 'medium', v(f) + '|' + f.stdout + '|' + v(g) + '|' + g.stdout + '|' + poll(w, 10000), 'allow||allow||allow', 'only REPL events touch the state; the open script stays open'); }

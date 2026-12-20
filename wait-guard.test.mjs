@@ -14,7 +14,7 @@ const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {inpu
 const R = (code, sid, id) => Object.assign({hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 't', tool_input: {code}}, id ? {tool_use_id: id} : {});
 // The end of a script: PostToolUse REPL (also for a script that throws), same tool_use_id as its PreToolUse. Measured live 2026-12-18 12:53.
 const RP = (sid, id, ev) => Object.assign({hook_event_name: ev || 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_input: {code: 'log(1)'}, tool_response: {code: 'log(1)', result: 'ok', stdout: '', stderr: ''}}, id ? {tool_use_id: id} : {});
-const MAX = 7200000;
+const MAX = 900000; // scriptMaxMs: 15 min = the REPL limit (600 s) plus margin. Issue #34, 2026-12-20: was 7200000 (2 h).
 const S = (tool, command, bg) => ({hook_event_name: 'PreToolUse', tool_name: tool, session_id: 't', tool_input: Object.assign({command}, bg ? {run_in_background: true} : {})});
 const sh = (cmd) => '$' + B + cmd + B;
 const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
@@ -130,7 +130,9 @@ const sequences = [
   ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
   ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
   ['script still running after 11 minutes: the Poll keeps waiting', [[R('log(1)', 'q5', 'a'), T0, 'allow'], [P('q5'), T0 + 660000, 'allow']]],
-  ['a start with no end is forgotten after 2 hours', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
+  ['a start with no end is forgotten after 15 minutes (issue #34: was 2 hours, the REPL stops a script at 10 minutes)', [[R('log(1)', 'q6', 'a'), T0, 'allow'], [P('q6'), T0 + MAX - 1000, 'allow'], [P('q6'), T0 + MAX + 1000, 'deny']]],
+  ['issue #34: a start with no end counts as running at 14 minutes and is forgotten at 16 minutes (was allowed until 2 hours)', [[R('log(1)', 'i34a', 'a'), T0, 'allow'], [P('i34a'), T0 + 14 * 60000, 'allow'], [P('i34a'), T0 + 16 * 60000, 'deny']]],
+  ['issue #34: a dispatched script with no settle counts as running at 14 minutes and is forgotten at 16 minutes (was allowed until 2 hours)', [[R('log(1)', 'i34b', 'a'), T0, 'allow'], [RD('i34b', 'a', 7), T0 + 200, 'allow'], [P('i34b'), T0 + 14 * 60000, 'allow'], [P('i34b'), T0 + 16 * 60000, 'deny']]],
   ['a forgotten start does not come back with a new script', [[R('log(1)', 'q7', 'a'), T0, 'allow'], [R('log(2)', 'q7', 'b'), T0 + MAX + 5000, 'allow'], [P('q7'), T0 + MAX + 5500, 'allow'], [RP('q7', 'b'), T0 + MAX + 6000, 'allow'], [P('q7'), T0 + MAX + 9000, 'deny']]],
   ['two scripts: the first ends, the second still runs', [[R('log(1)', 'q8', 'a'), T0, 'allow'], [R('log(2)', 'q8', 'b'), T0 + 100, 'allow'], [RP('q8', 'a'), T0 + 2000, 'allow'], [P('q8'), T0 + 2500, 'allow'], [RP('q8', 'b'), T0 + 3000, 'allow'], [P('q8'), T0 + 3500, 'deny']]],
   ['two scripts ending in the other order', [[R('log(1)', 'q9', 'a'), T0, 'allow'], [R('log(2)', 'q9', 'b'), T0 + 100, 'allow'], [RP('q9', 'b'), T0 + 2000, 'allow'], [P('q9'), T0 + 2500, 'allow'], [RP('q9', 'a'), T0 + 3000, 'allow'], [P('q9'), T0 + 3500, 'deny']]],
@@ -154,7 +156,7 @@ const sequences = [
   ['async: a Poll result that only says running delivers nothing', [[R('log(1)', 'q41', 'a'), T0, 'allow'], [RD('q41', 'a', 7), T0 + 200, 'allow'], [PP('q41', {content: PENDING}), T0 + 1100, 'allow'], [P('q41'), T0 + 20000, 'allow']]],
   ['async: the Poll result that carries the settle delivers the script', [[R('log(1)', 'q42', 'a'), T0, 'allow'], [RD('q42', 'a', 7), T0 + 200, 'allow'], [PP('q42', {content: EV(7)}), T0 + 20000, 'allow'], [P('q42'), T0 + 30000, 'deny']]],
   ['async: the settle of another script leaves it running', [[R('log(1)', 'q43', 'a'), T0, 'allow'], [RD('q43', 'a', 7), T0 + 200, 'allow'], [PP('q43', {content: EV(8)}), T0 + 20000, 'allow'], [P('q43'), T0 + 30000, 'allow']]],
-  ['async: a script that never settles is forgotten after 2 hours', [[R('log(1)', 'q44', 'a'), T0, 'allow'], [RD('q44', 'a', 7), T0 + 200, 'allow'], [P('q44'), T0 + MAX - 1000, 'allow'], [P('q44'), T0 + MAX + 1000, 'deny']]],
+  ['async: a script that never settles is forgotten after 15 minutes (issue #34: was 2 hours)', [[R('log(1)', 'q44', 'a'), T0, 'allow'], [RD('q44', 'a', 7), T0 + 200, 'allow'], [P('q44'), T0 + MAX - 1000, 'allow'], [P('q44'), T0 + MAX + 1000, 'deny']]],
   ['Serena call can deliver through Poll while running', [[M('mcp__serena__find_symbol', 'm1', 'a'), T0, 'allow'], [P('m1'), T0 + 5000, 'allow']]],
   ['Gitea result can be collected after a slow call ends', [[M('mcp__gitea__get_issue', 'm2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm2', 'a', 'PostToolUse'), T0 + 10000, 'allow'], [P('m2'), T0 + 10100, 'allow'], [P('m2'), T0 + 13100, 'deny']]],
   ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
@@ -166,7 +168,7 @@ const sequences = [
   ['untracked MCP server cannot open Poll', [[M('mcp__github__get_issue', 'edge4', 'a'), T0, 'allow'], [P('edge4'), T0 + 100, 'deny']]],
   ['MCP result cannot cross agent identity', [[A(M('mcp__serena__find_symbol', 'edge5', 'a'), 'agentA'), T0, 'allow'], [A(P('edge5'), 'agentB'), T0 + 100, 'deny']]],
   ['MCP result cannot cross transcript identity', [[Object.assign(M('mcp__serena__find_symbol', 'edge6', 'a'), {transcript_path: 'first'}), T0, 'allow'], [Object.assign(P('edge6'), {transcript_path: 'second'}), T0 + 100, 'deny']]],
-  ['a stale MCP start cannot hold Poll open beyond 2 hours', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
+  ['a stale MCP start cannot hold Poll open beyond 15 minutes (issue #34: was 2 hours)', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
   ['an MCP call without a session ID cannot open Poll', [[M('mcp__serena__find_symbol', '', 'a'), T0, 'allow'], [P('edge8'), T0 + 100, 'deny']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
 ];

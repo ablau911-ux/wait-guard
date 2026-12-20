@@ -15,7 +15,8 @@ const BT = '\x60';            // a backtick, kept out of the source text
 const DOL = '$';
 const NL = '\n';
 const LIMIT_MS = 2000;
-const WAIT_MAX = 7_200_000;   // 2 h, from the spec
+const WAIT_MAX = 900_000;     // 15 min: scriptMaxMs, issue #34 (2026-12-20; was 2 h, from the spec)
+const CLOCK_BACK = 7_200_000; // two hours: the clock step in the moved-back-clock case (it is not the Poll cap)
 const t00 = Date.now();
 let attacks = 0;
 const clean = (s) => String(s).replace(/[^A-Za-z0-9 ]/g, ' ').replace(/ +/g, ' ').trim();
@@ -279,10 +280,10 @@ if (freeDrive) {
 { const s = S('edge');
   expect('Poll exactly 3000 ms after the last start', 'state_poison', 'medium', sequence([[replStart(s, 'a'), T0, 'allow'], [replPost(s, 'a'), T0 + 10, 'allow'], [pollEv(s), T0 + 3000, 'allow']]), 'ok', 'Within 3 s of the last start is allowed');
   expect('Poll 3001 ms after the last start with no script', 'state_poison', 'medium', sequence([[replStart(s + 'b', 'a'), T0, 'allow'], [replPost(s + 'b', 'a'), T0 + 10, 'allow'], [pollEv(s + 'b'), T0 + 3001, 'deny']]), 'ok', 'Past 3 s with no script running the Poll is a wait');
-  expect('unended script, Poll exactly 2 hours later', 'state_poison', 'low', sequence([[replStart(s + 'c', 'a'), T0, 'allow'], [pollEv(s + 'c'), T0 + WAIT_MAX, 'allow']]), 'ok', 'A start with no end counts for 2 hours');
-  expect('unended script, Poll 2 hours and 1 ms later', 'state_poison', 'medium', sequence([[replStart(s + 'd', 'a'), T0, 'allow'], [pollEv(s + 'd'), T0 + WAIT_MAX + 1, 'deny']]), 'ok', 'A start with no end is forgotten after 2 hours'); }
+  expect('unended script, Poll exactly 15 minutes later', 'state_poison', 'low', sequence([[replStart(s + 'c', 'a'), T0, 'allow'], [pollEv(s + 'c'), T0 + WAIT_MAX, 'allow']]), 'ok', 'A start with no end counts for 15 minutes (issue #34, was 2 hours)');
+  expect('unended script, Poll 15 minutes and 1 ms later', 'state_poison', 'medium', sequence([[replStart(s + 'd', 'a'), T0, 'allow'], [pollEv(s + 'd'), T0 + WAIT_MAX + 1, 'deny']]), 'ok', 'A start with no end is forgotten after 15 minutes (issue #34, was 2 hours)'); }
 expect('Poll after the clock is moved back two hours', 'state_poison', 'low', (() => { const s = S('clock');
-  return sequence([[replStart(s, 'a'), T0 + WAIT_MAX, 'allow'], [replPost(s, 'a'), T0 + WAIT_MAX + 100, 'allow'], [pollEv(s), T0 + 60000, 'deny']]); })(), 'ok',
+  return sequence([[replStart(s, 'a'), T0 + CLOCK_BACK, 'allow'], [replPost(s, 'a'), T0 + CLOCK_BACK + 100, 'allow'], [pollEv(s), T0 + 60000, 'deny']]); })(), 'ok',
   'The script ended and nothing runs; a clock correction must not turn a stored start into a start in the future that allows every Poll (lastStart in the future makes now minus lastStart negative, below 3000)');
 { const JUNK = [['a record with two fields', '["START","x"]'], ['a record with four fields', '["START","x",1800000000005,1]'], ['a record as an object', '{"START":"x","at":1800000000005}'], ['a record that is a plain string', '"START"'],
     ['a record kind in lower case', '["start","x",1800000000005]'], ['a record id that is a number', '["START",5,1800000000005]'], ['a record time that is a string', '["START","x","1800000000005"]'],
@@ -614,9 +615,10 @@ for (const [label, gen2, WRAP, make] of [['shell', genShell, SH_WRAP, bash], ['s
 
 // =====================================================================================================================
 // J. model based state sequences: random starts, denied starts, ends, failures, Polls for a main caller and an agent caller,
-//    checked against the spec rule (a Poll is allowed while a start has no end and is younger than 2 h, or within 3 s of the last start).
+//    checked against the spec rule (a Poll is allowed while a start has no end and is younger than 15 min (scriptMaxMs, issue #34; was 2 h), or within 3 s of the last start).
 // =====================================================================================================================
-{ const TIMES = [13, 111, 777, 1433, 2501, 4001, 61003, 3600017, 7000019, 7300031]; const IDS = ['a', 'b', 'c', 'd'];
+// TIMES: the three big steps keep their old place against the cap: two steps of the first already pass it, the second is just under it, the third just over it (issue #34: were 3600017, 7000019, 7300031 against 2 h).
+{ const TIMES = [13, 111, 777, 1433, 2501, 4001, 61003, 450017, 875019, 912531]; const IDS = ['a', 'b', 'c', 'd'];
   const wrong = []; let polls = 0, allows = 0, skipped = 0;
   for (let round = 0; round < 4; round++) {
     const dir = newDir(); const N = 24, K = 12; let now = T0;

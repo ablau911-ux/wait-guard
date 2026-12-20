@@ -401,8 +401,8 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   const dir = newDir();
   plain(js('log(1)', 'p8', 'a'), T0, dir);
   plain(dispatchEnd('p8', 'a', 7), T0 + 200, dir);
-  check('Poll: an async script that never settled still runs at the age limit', poll('p8'), 'pass', 'PollWithRunningScript', T0 + 7200000, dir);
-  check('Poll: an async script that never settled is forgotten 1 ms after the age limit', poll('p8'), 'block', 'PollWithNothingRunning', T0 + 7200001, dir);
+  check('Poll: an async script that never settled still runs at the age limit, 15 min since issue #34 (was 2 h)', poll('p8'), 'pass', 'PollWithRunningScript', T0 + 900000, dir);
+  check('Poll: an async script that never settled is forgotten 1 ms after the age limit, 15 min since issue #34 (was 2 h)', poll('p8'), 'block', 'PollWithNothingRunning', T0 + 900001, dir);
 }
 {
   const dir = newDir();

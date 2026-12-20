@@ -12,7 +12,7 @@
   "powerShellTool": "PowerShell",
   "waitMs": 30000,
   "intervalMs": 5000,
-  "scriptMaxMs": 7200000,
+  "scriptMaxMs": 900000,
   "pairMs": 3000,
   "undeliveredMs": 600000,
   "prefixChars": 36,
