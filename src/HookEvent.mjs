@@ -76,9 +76,15 @@ export class HookEvent {
     }
   }
 
-  logPath() {
+  // One log per caller per UTC day, named <callerKey>.<YYYY-MM-DD>.log. The day
+  // comes from the event clock, so a test clock stays deterministic. daysBack 1
+  // is the day before. A clock outside the Date range has no day and no log.
+  logPath(daysBack = 0) {
     const key = this.callerKey();
-    return key ? join(this.dir, key + '.log') : '';
+    const day = new Date(this.now);
+    day.setUTCDate(day.getUTCDate() - daysBack);
+    if (!key || Number.isNaN(day.getTime())) return '';
+    return join(this.dir, key + '.' + day.toISOString().slice(0, 10) + '.log');
   }
 
   callerKey() {

@@ -246,7 +246,7 @@ if (freeDrive) {
   expect('state folder with Hebrew letters and spaces', 'state_poison', 'medium', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow'], [replPost(s, 'a'), T0 + 21000, 'allow'], [pollEv(s), T0 + 40000, 'deny']], { dir }), 'ok', 'Windows paths with spaces and Hebrew must work');
   const base = newDir(); const odd = base + '\\.\\sub\\..\\state\\';
   expect('state folder written with dot segments and a trailing slash', 'state_poison', 'low', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow']], { dir: odd }), 'ok', 'Path forms are the file system job'); }
-{ const dir = newDir(); const c = { session_id: S('dirlog') }; mkdirSync(join(dir, callerKey(c) + '.log'));
+{ const dir = newDir(); const c = { session_id: S('dirlog') }; mkdirSync(join(dir, callerKey(c) + '.' + new Date(T0).toISOString().slice(0, 10) + '.log'));
   expect('state log path is a folder, REPL log', 'crash', 'medium', run(replStart(c.session_id, 'a'), { dir }), 'allow', 'A write that fails fails open');
   expect('state log path is a folder, Poll', 'silent_lie', 'medium', run(pollEv(c.session_id), { dir }), 'deny', 'Unreadable state: a Poll is denied');
   expect('state log path is a folder, REPL long sleep', 'silent_lie', 'medium', run(repl('await sleep(60000)', { session_id: c.session_id }), { dir }), 'deny', 'Judgement needs no state'); }
@@ -269,7 +269,7 @@ if (freeDrive) {
   const bad = ids.filter(id => sequence([[replStart(id, 'a'), T0, 'allow'], [pollEv(id), T0 + 20000, 'allow']], { dir }) !== 'ok').map(id => JSON.stringify(id.slice(0, 20)));
   expect('odd session ids pair start and Poll', 'state_poison', 'medium', bad.join(' ') || 'all paired', 'all paired', 'The session id only seeds a hashed file name; any text must work');
   const names = readdirSync(dir); const outside = readdirSync(parent);
-  expect('odd session ids only make safe file names inside the state folder', 'state_poison', 'high', names.every(n => /^[A-Za-z0-9_-]{1,36}-[0-9a-f]{16}[.]log$/.test(n)) && outside.join() === 'state' ? 'safe' : 'unsafe ' + names.slice(0, 3).join(' ') + ' / ' + outside.join(' '), 'safe', 'A hostile session id must never reach outside the state folder'); }
+  expect('odd session ids only make safe file names inside the state folder', 'state_poison', 'high', names.every(n => /^[A-Za-z0-9_-]{1,36}-[0-9a-f]{16}[.]\d{4}-\d{2}-\d{2}[.]log$/.test(n)) && outside.join() === 'state' ? 'safe' : 'unsafe ' + names.slice(0, 3).join(' ') + ' / ' + outside.join(' '), 'safe', 'A hostile session id must never reach outside the state folder'); }
 { const s = 'big'.repeat(350_000);
   expect('session id of one million characters', 'resource', 'low', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow']]), 'ok', 'The key uses a hash; a 1 MB id costs little'); }
 { const s = S('ident'); const long1 = 'x'.repeat(40) + 'A', long2 = 'x'.repeat(40) + 'B';

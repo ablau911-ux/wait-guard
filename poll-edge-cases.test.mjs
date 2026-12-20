@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url';
 const hook = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs'));
 const base = 1700000000000;
 const max = 7200000;
+const day = 86400000;
+// Offset from base (2023-11-14T22:13:20Z) to the next UTC midnight. Each caller has one log per UTC day.
+const midnight = Date.UTC(2023, 10, 15) - base;
 const source = (tool, id, hook_event_name = 'PreToolUse', extra = {}) =>
   ({ hook_event_name, tool_name: tool, session_id: 'edge', tool_use_id: id, tool_input: {}, ...extra });
 const poll = (extra = {}) => source('Poll', 'poll', 'PreToolUse', extra);
@@ -46,6 +49,11 @@ const cases = [
   ['missing tool id pairs by legacy no-id key', [[source('mcp__serena__find_symbol', undefined), 0, 'allow'], [source('mcp__serena__find_symbol', undefined, 'PostToolUse'), 10000, 'allow'], [poll(), 10100, 'allow']]],
   ['large result does not change eligibility', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [source('mcp__gitea__get_issue', 'a', 'PostToolUse', { tool_response: 'x'.repeat(700000) }), 10000, 'allow'], [poll(), 10100, 'allow']]],
   ['REPL still tracked', [[source('REPL', 'a', 'PreToolUse', { tool_input: { code: 'log(1)' } }), 0, 'allow'], [poll(), 5000, 'allow']]],
+  // Issue #38: a Poll reads the log of the day before and of today as one stream, and no older log.
+  ['script started before midnight is still open after midnight', [[source('REPL', 'a'), midnight - 60000, 'allow'], [poll(), midnight + 30000, 'allow']]],
+  ['result that settled before midnight is still undelivered after it', [[source('REPL', 'a'), midnight - 600000, 'allow'], [source('Poll', 'early', 'PostToolUse'), midnight - 590000, 'allow'], [source('REPL', 'a', 'PostToolUse'), midnight - 120000, 'allow'], [poll(), midnight + 240000, 'allow'], [source('Poll', 'delivered', 'PostToolUse'), midnight + 250000, 'allow'], [poll(), midnight + 260000, 'deny']]],
+  ['script that ends after midnight pairs with its start from the day before', [[source('REPL', 'a'), midnight - 300000, 'allow'], [source('Poll', 'early', 'PostToolUse'), midnight - 290000, 'allow'], [source('REPL', 'a', 'PostToolUse'), midnight + 30000, 'allow'], [poll(), midnight + 60000, 'allow'], [source('Poll', 'delivered', 'PostToolUse'), midnight + 70000, 'allow'], [poll(), midnight + 80000, 'deny']]],
+  ['start two days back is not read', [[source('REPL', 'a'), midnight - day, 'allow'], [poll(), midnight + day + 30000, 'deny']]],
 ];
 let count = 0;
 for (const [name, steps] of cases) {

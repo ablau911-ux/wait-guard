@@ -4,7 +4,7 @@
 // A call that the net does not catch gives signs [] and items []. --explain never changes state.
 import { spawnSync } from 'node:child_process';
 import { ScriptReader } from './src/readers/ScriptReader.mjs';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -598,6 +598,73 @@ check('interval directly resolving promise is bounded', js('await new Promise(re
 check('interval unconditionally resolving promise is bounded', js('await new Promise(resolve => setInterval(() => { resolve(); }, 1000));'), 'pass', 'LongInterval');
 check('standalone short interval keeps existing policy', js('setInterval(() => log(1), 1000);'), 'pass', 'LongInterval');
 check('interval beside real work in a race is a limit', js('await Promise.race([new Promise(r => setInterval(r, 1000)), work()]);'), 'pass', 'TimerAsLimit');
+
+// Issue #38: one log per caller per UTC day, named <key>.<YYYY-MM-DD>.log. A Poll reads the day before, then today, as one stream.
+// T0 is 2027-01-15T08:00:00Z. A day that is not read is proved by content, not by timing: the old log holds an open start that would be seen if it were read.
+{
+  const DAY = 86400000;
+  const stamp = (day, time) => Date.parse(day + 'T' + time + 'Z');
+  const early = sid => ({ hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_use_id: 'c' + (++seq), tool_input: {}, tool_response: { result: 'ok' } });
+  const rows = (dir, file) => readFileSync(join(dir, file), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)[0]);
+  // Writes one log far in the past to learn the caller key from its name. Gives the key, or undefined when the name is not <key>.<day>.log.
+  const keyOf = (dir, sid) => { plain(js('log(1)', sid, 'seed'), T0 - 10 * DAY, dir); return new RegExp('^(' + sid + '-[0-9a-f]+)\\.\\d{4}-\\d{2}-\\d{2}\\.log$').exec(listDir(dir)[0] ?? '')?.[1]; };
+
+  {
+    const dir = newDir();
+    plain(js('await build()', 'd1', 'a'), stamp('2027-01-15', '23:59:00'), dir);
+    plain(end('d1', 'a'), stamp('2027-01-16', '00:00:10'), dir);
+    const files = listDir(dir).sort();
+    const names = files.map(f => /^(d1-[0-9a-f]+)\.(\d{4}-\d{2}-\d{2})\.log$/.exec(f));
+    const named = names.length === 2 && names.every(Boolean) && names[0][1] === names[1][1] && names[0][2] === '2027-01-15' && names[1][2] === '2027-01-16';
+    expect('log: one file per caller per UTC day, named <key>.<YYYY-MM-DD>.log', named, files.join());
+    expect('log: the start is in the day it happened, the end in the next day', named && rows(dir, files[0]).join() === 'START' && rows(dir, files[1]).join() === 'END', files.join());
+  }
+  {
+    const dir = newDir();
+    plain(js('await build()', 'd2', 'a'), stamp('2027-01-15', '23:59:00'), dir);
+    check('Poll across midnight: a script started at 23:59:00 is still running at 00:00:30', poll('d2'), 'pass', 'PollWithRunningScript', stamp('2027-01-16', '00:00:30'), dir);
+  }
+  {
+    const dir = newDir();
+    plain(js('await build()', 'd3', 'a'), stamp('2027-01-15', '23:50:00'), dir);
+    plain(early('d3'), stamp('2027-01-15', '23:52:00'), dir);
+    plain(end('d3', 'a'), stamp('2027-01-15', '23:58:00'), dir);
+    check('Poll across midnight: a result that settled 5 min before the Poll is still undelivered', poll('d3'), 'pass', 'PollWithRunningScript', stamp('2027-01-16', '00:03:00'), dir);
+    plain(early('d3'), stamp('2027-01-16', '00:04:00'), dir);
+    check('Poll across midnight: after the result was collected the Poll is a wait', poll('d3'), 'block', 'PollWithNothingRunning', stamp('2027-01-16', '00:05:00'), dir);
+  }
+  {
+    const dir = newDir();
+    plain(js('await build()', 'd4', 'a'), stamp('2027-01-14', '00:00:00'), dir);
+    check('Poll two days after a start: the start is not read', poll('d4'), 'block', 'PollWithNothingRunning', stamp('2027-01-16', '00:00:30'), dir);
+  }
+  {
+    const dir = newDir();
+    const key = keyOf(dir, 'd5');
+    if (!key) fail('log: the undated <key>.log of the old layout is not read', 'state file is not <key>.<day>.log: ' + listDir(dir).join());
+    else {
+      const undated = join(dir, key + '.log'), planted = '\n' + JSON.stringify(['START', 'old', T0 - 1000]);
+      writeFileSync(undated, planted);
+      check('log: the undated <key>.log of the old layout is not read', poll('d5'), 'block', 'PollWithNothingRunning', T0, dir);
+      plain(js('await build()', 'd5', 'a'), T0, dir);
+      expect('log: the undated <key>.log of the old layout is not touched', readFileSync(undated, 'utf8') === planted, readFileSync(undated, 'utf8').slice(0, 80));
+    }
+  }
+  {
+    const dir = newDir();
+    const key = keyOf(dir, 'd6');
+    if (!key) fail('log: a big log from two days ago is not read', 'state file is not <key>.<day>.log: ' + listDir(dir).join());
+    else {
+      const old = [];
+      for (let i = 0; i < 20000; i++) old.push(JSON.stringify(['START', 'old' + i, T0 - 2 * DAY + i]), JSON.stringify(['END', 'old' + i, T0 - 2 * DAY + i + 1]));
+      old.push(JSON.stringify(['START', 'live', T0 - 1000]));
+      writeFileSync(join(dir, key + '.2027-01-13.log'), '\n' + old.join('\n'));
+      check('log: a big log from two days ago is not read, even with an open start in it', poll('d6'), 'block', 'PollWithNothingRunning', T0, dir);
+      plain(js('await build()', 'd6', 'fresh'), T0, dir);
+      check('log: a fresh start today is seen next to a big old log', poll('d6'), 'pass', 'PollWithRunningScript', T0 + 1000, dir);
+    }
+  }
+}
 
 // Issue #3: invalid literal suffixes fail immediately, but loops still spin.
 check('invalid decimal sleep suffix', sh('sleep 60xyz'), 'pass');
