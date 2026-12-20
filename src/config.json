@@ -76,7 +76,7 @@
     }
   },
   "signs": [
-    "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
+    "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection", "lowSpeedTime",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
     "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait",
     "ConnectTimeout", "Task]::Delay", "nodemon",
@@ -159,6 +159,16 @@
     "secondFlags": ["-s", "-seconds", "/t", "-t"],
     "forever": ["watch", "waitfor", "wait-job", "wait-process", "inotifywait"],
     "wait": "wait",
+    "waiterSuffix": "\\.(?:sh|bash)$",
+    "waiterLimits": { "wait-for-it": ["-t", "--timeout"] },
+    "networkLimits": { "git": ["http.lowspeedtime"] },
+    "startProcess": {
+      "names": ["start-process", "saps", "start"],
+      "wait": "^-wait(?::\\$true)?$",
+      "program": ["-filepath"],
+      "arguments": ["-argumentlist", "-args"],
+      "values": ["-workingdirectory", "-verb", "-windowstyle", "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput", "-credential", "-environment"]
+    },
     "waiters": ["wait-on", "wait-port", "wait-for-it"],
     "waiterRunners": ["npx"],
     "neverEnds": ["yes"],

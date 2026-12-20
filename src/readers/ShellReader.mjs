@@ -45,6 +45,8 @@ const rangeHeader = new RegExp(shell.rangeHeader);
 const flags = Object.fromEntries(Object.entries(shell.commandFlags).map(([kind, pattern]) =>
   [kind, new RegExp(pattern, 'i')]));
 const mayWait = shell.mayWait.map(rule => ({ ...rule, pattern: rule.pattern && new RegExp(rule.pattern) }));
+const waiterSuffix = new RegExp(shell.waiterSuffix, 'i');
+const startWait = new RegExp(shell.startProcess.wait, 'i');
 
 function executable(path) {
   const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
@@ -117,6 +119,30 @@ function neverEndingCode(interpreter, code) {
 // A long flag (node --eval) stands for the short one that the interpreters list names.
 function shortFlag(arg) {
   return Object.hasOwn(shell.flagAliases, arg) ? shell.flagAliases[arg] : arg;
+}
+
+// A readiness waiter, run by name or as a local script file (wait-for-it.sh).
+function waiter(word) {
+  const name = executable(word).replace(waiterSuffix, '');
+  return shell.waiters.includes(name) ? name : undefined;
+}
+
+// The waiter a command runs, with the arguments that belong to it. A package
+// runner (npx) names the waiter as its first word that is not an option.
+function waiterOf(name, args) {
+  const direct = waiter(name);
+  if (direct) return { name: direct, args };
+  if (!shell.waiterRunners.includes(name)) return;
+  const at = args.findIndex(arg => !arg.startsWith('-'));
+  const wrapped = at >= 0 ? waiter(args[at]) : undefined;
+  return wrapped && { name: wrapped, args: args.slice(at + 1) };
+}
+
+// A time limit for a stalled connection (git -c http.lowSpeedTime=N) means
+// the command may wait that long.
+function limitsNetwork(name, args) {
+  return Object.hasOwn(shell.networkLimits, name) && args.some((arg, k) =>
+    args[k - 1] === '-c' && shell.networkLimits[name].includes(arg.split('=')[0].toLowerCase()));
 }
 
 function rangeLength(first, last, step) {
@@ -629,6 +655,7 @@ export class ShellReader {
     const interpreter = baseName(name);
     const inline = Object.hasOwn(shell.interpreters, interpreter);
     const args = words.slice(i);
+    const waiting = waiterOf(name, args);
     const text = words.length === 1 ? words[0] : words.join(' ');
     const fact = { ...context, text, shell: true };
     if (name === shell.wait) {
@@ -649,6 +676,11 @@ export class ShellReader {
       if (deadline < waitMs) this.cap(before, deadline, context);
       return;
     }
+    if (context.powershell && shell.startProcess.names.includes(name) &&
+        this.startProcess(args, quotes.slice(i), context, depth)) {
+      if (deadline < waitMs) this.cap(before, deadline, context);
+      return;
+    }
     if (neverEnds(name, interpreter, args)) {
       this.follow(fact, name, args);
     } else if (shell.evaluate.includes(name)) {
@@ -661,6 +693,12 @@ export class ShellReader {
       else if (!script && powershell) {
         const start = args.findIndex(arg => !arg.startsWith('-'));
         if (start >= 0) script = args.slice(start).join(' ');
+      } else if (!script && posix) {
+        // A script file named on the command line is read only for a known waiter.
+        const file = args.findIndex(arg => !arg.startsWith('-'));
+        if (file >= 0 && waiter(args[file])) {
+          this.command(args.slice(file), quotes.slice(i + file), [], { ...context, powershell, ampersand: true }, depth + 1);
+        }
       }
       if (!script && hasPause(args.join(' '))) this.unread(text, context);
       this.scan(script, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
@@ -693,9 +731,11 @@ export class ShellReader {
           !Object.hasOwn(shell.units, literal[1].toLowerCase());
       })) ms = 0;
       this.items.push({ ...fact, type: 'pause', ms });
-    } else if (shell.waiters.includes(name) || (shell.waiterRunners.includes(name) &&
-        shell.waiters.includes(args.find(arg => !arg.startsWith('-')))) ||
-        watchesFiles(name, args)) {
+    } else if (waiting) {
+      // An explicit limit makes the wait measurable. Without one its length is unknown.
+      const ms = this.waitLimit(waiting.name, waiting.args);
+      this.items.push(ms === undefined ? { ...fact, type: 'unknown' } : { ...fact, type: 'pause', ms });
+    } else if (limitsNetwork(name, args) || watchesFiles(name, args)) {
       this.items.push({ ...fact, type: 'unknown' });
     } else if (deadline < Infinity && runsForever(name, pipe)) {
       this.items.push({ ...fact, type: 'follow', name });
@@ -746,6 +786,44 @@ export class ShellReader {
   // The item reads like tail -f, so EndlessFollow answers for it.
   follow(fact, name, args) {
     this.items.push({ ...fact, type: 'follow', name: [name, ...args.slice(0, 2)].join(' ').slice(0, config.previewChars) });
+  }
+
+  // A waiter given its own limit waits at most that long. A limit of zero
+  // means it never gives up. Words after -- are a command to run afterwards.
+  waitLimit(name, args) {
+    if (!Object.hasOwn(shell.waiterLimits, name)) return;
+    const end = args.indexOf('--');
+    const own = end < 0 ? args : args.slice(0, end);
+    const at = own.findIndex(arg => shell.waiterLimits[name].includes(arg.split('=')[0]));
+    if (at < 0) return;
+    const value = own[at].includes('=') ? own[at].slice(own[at].indexOf('=') + 1) : own[at + 1];
+    if (value === undefined) return;
+    const ms = this.duration(value);
+    return ms === 0 ? NaN : ms;
+  }
+
+  // Start-Process -Wait waits for the program it starts, so read that program
+  // with its arguments as a command of its own. Without -Wait nothing waits.
+  startProcess(args, quotes, context, depth) {
+    const rule = shell.startProcess;
+    const positional = [];
+    let program, list, waits = false;
+    for (let k = 0; k < args.length; k++) {
+      const flag = !quotes[k] && args[k].startsWith('-') ? args[k].toLowerCase() : '';
+      if (!flag) positional.push(args[k]);
+      else if (startWait.test(flag)) waits = true;
+      else if (rule.program.includes(flag)) program = args[++k];
+      else if (rule.arguments.includes(flag)) list = args[++k];
+      else if (rule.values.includes(flag)) k++;
+    }
+    program ??= positional.shift();
+    list ??= positional.shift() ?? '';
+    if (!waits || !program) return false;
+    // An argument array arrives as one word, as in -n,60,127.0.0.1.
+    const text = /\s/.test(list) ? list : list.replaceAll(',', ' ');
+    const file = /\s/.test(program) ? '"' + program + '"' : program;
+    this.scan(file + ' ' + text, { ...context, powershell: false, ampersand: false }, depth + 1);
+    return true;
   }
 
   // Preserve argument boundaries for argv runners (especially sh -c).
