@@ -19,8 +19,11 @@ export class ScriptHistory {
 
   read() {
     const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
-    const settled = [];
     let lastCollect = -Infinity;
+    let lastSettled = -Infinity;
+    // An async script is dispatched under one id and settled under its eval number.
+    const dispatched = new Map();
+    const settled = new Set();
     // The separator keeps a torn last record of one day from fusing with the next day.
     const log = this.paths.map(path => ScriptHistory.load(path)).join('\n');
 
@@ -37,12 +40,21 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at, tool, collect } = row;
+      const { start, id, at, tool, collect, dispatch } = row;
       if (collect) {
         lastCollect = Math.max(lastCollect, at);
         continue;
       }
-      if (!start && !tool && state.open.has(id)) settled.push({ start: state.open.get(id), at });
+      // A dispatch receipt is not an end, and a Poll result that names no settle collects nothing of it.
+      if (dispatch) {
+        dispatched.set(dispatch, id);
+        continue;
+      }
+      if (row.settled) {
+        settled.add(id);
+        continue;
+      }
+      if (!start && !tool && state.open.has(id)) lastSettled = Math.max(lastSettled, at);
       // Only a completion paired to an accepted start can open a delivery window.
       if (tool && !start && state.open.has(id)) {
         state.lastToolEnd = Math.max(state.lastToolEnd, at);
@@ -55,10 +67,11 @@ export class ScriptHistory {
         state.open.delete(id);
       }
     }
+    // The Poll that delivered a settle ends its script with no delivery window.
+    for (const number of settled) state.open.delete(dispatched.get(number));
     // Compare event times, not append order: end hooks can finish out of order.
-    for (const { start, at } of settled) {
-      if (start <= lastCollect && lastCollect < at) state.undelivered = Math.max(state.undelivered, at);
-    }
+    // A synchronous end writes its own collection, so only a torn write leaves an end undelivered.
+    if (lastCollect < lastSettled) state.undelivered = lastSettled;
     return state;
   }
 }

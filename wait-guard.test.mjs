@@ -20,6 +20,9 @@ const sh = (cmd) => '$' + B + cmd + B;
 const P = (sid) => ({hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}});
 const M = (tool, sid, id, hook = 'PreToolUse') => ({hook_event_name: hook, tool_name: tool, session_id: sid, tool_use_id: id, tool_input: {}});
 const PP = (sid, response) => ({hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_input: {}, tool_response: response});
+// Async REPL (measured live 2026-12-19): the call returns "(dispatched #N)" at dispatch; the settle arrives later inside a Poll result.
+const RD = (sid, id, number) => ({hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: {code: 'log(1)'}, tool_response: '(dispatched #' + number + ')'});
+const EV = (number) => '<event nonce="XyZ" kind="repl-eval" at="2026-12-19T22:00:02.000Z" eval="' + number + '" ms="1400" status="settled">\n<result>{ ok: true }</result>\n</event>';
 // Real Poll result texts (shape copied from this session's Poll results).
 const SETTLED = '<system>authentic event nonces for this delivery: AbC</system>\n<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:05.272Z" eval="1016" ms="16669" status="settled">\n<result>{ ok: true }</result>\n</event>';
 const PENDING = '<event nonce="XyZ" kind="task-notification" at="2026-12-18T09:51:20.105Z">agent finished</event>\n<event nonce="XyZ" kind="repl-status" at="2026-12-18T09:51:49.446Z" pending="1">no output yet — 1 eval pending: #1016 running for 0s. Poll again to keep waiting.</event>';
@@ -123,6 +126,7 @@ const A = (o, agent_id) => Object.assign(o, {agent_id});
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
+  // A synchronous end returns its result in the same tool result, so a later Poll with nothing running is a wait.
   ['script ended: a later Poll is a wait', [[R('log(1)', 'q3', 'a'), T0, 'allow'], [P('q3'), T0 + 500, 'allow'], [RP('q3', 'a'), T0 + 9000, 'allow'], [P('q3'), T0 + 15000, 'deny']]],
   ['a script that reports failure also ends (PostToolUseFailure)', [[R('log(1)', 'q4', 'a'), T0, 'allow'], [RP('q4', 'a', 'PostToolUseFailure'), T0 + 100, 'allow'], [P('q4'), T0 + 5000, 'deny']]],
   ['script still running after 11 minutes: the Poll keeps waiting', [[R('log(1)', 'q5', 'a'), T0, 'allow'], [P('q5'), T0 + 660000, 'allow']]],
@@ -145,6 +149,12 @@ const sequences = [
   // Measured live 13:13: a 6 ms script ended 48 ms before the hook saw the Poll sent in the same reply.
   ['a fast script that ended before its own Poll: the Poll still delivers the result', [[R('log(1)', 'q35', 'a'), T0, 'allow'], [RP('q35', 'a'), T0 + 100, 'allow'], [P('q35'), T0 + 150, 'allow']]],
   ['the same-reply allowance lasts 3 s from the script start', [[R('log(1)', 'q36', 'a'), T0, 'allow'], [RP('q36', 'a'), T0 + 100, 'allow'], [P('q36'), T0 + 2900, 'allow'], [P('q36'), T0 + 3100, 'deny']]],
+  ['a synchronous script end delivered its result: a Poll after 3 s is a wait (was allow: ten minute window)', [[R('log(1)', 'q37', 'a'), T0, 'allow'], [RP('q37', 'a'), T0 + 100, 'allow'], [P('q37'), T0 + 2900, 'allow'], [P('q37'), T0 + 3100, 'deny'], [P('q37'), T0 + 360000, 'deny']]],
+  ['async: a dispatch receipt does not end the script', [[R('log(1)', 'q40', 'a'), T0, 'allow'], [RD('q40', 'a', 7), T0 + 200, 'allow'], [P('q40'), T0 + 20000, 'allow']]],
+  ['async: a Poll result that only says running delivers nothing', [[R('log(1)', 'q41', 'a'), T0, 'allow'], [RD('q41', 'a', 7), T0 + 200, 'allow'], [PP('q41', {content: PENDING}), T0 + 1100, 'allow'], [P('q41'), T0 + 20000, 'allow']]],
+  ['async: the Poll result that carries the settle delivers the script', [[R('log(1)', 'q42', 'a'), T0, 'allow'], [RD('q42', 'a', 7), T0 + 200, 'allow'], [PP('q42', {content: EV(7)}), T0 + 20000, 'allow'], [P('q42'), T0 + 30000, 'deny']]],
+  ['async: the settle of another script leaves it running', [[R('log(1)', 'q43', 'a'), T0, 'allow'], [RD('q43', 'a', 7), T0 + 200, 'allow'], [PP('q43', {content: EV(8)}), T0 + 20000, 'allow'], [P('q43'), T0 + 30000, 'allow']]],
+  ['async: a script that never settles is forgotten after 2 hours', [[R('log(1)', 'q44', 'a'), T0, 'allow'], [RD('q44', 'a', 7), T0 + 200, 'allow'], [P('q44'), T0 + MAX - 1000, 'allow'], [P('q44'), T0 + MAX + 1000, 'deny']]],
   ['Serena call can deliver through Poll while running', [[M('mcp__serena__find_symbol', 'm1', 'a'), T0, 'allow'], [P('m1'), T0 + 5000, 'allow']]],
   ['Gitea result can be collected after a slow call ends', [[M('mcp__gitea__get_issue', 'm2', 'a'), T0, 'allow'], [M('mcp__gitea__get_issue', 'm2', 'a', 'PostToolUse'), T0 + 10000, 'allow'], [P('m2'), T0 + 10100, 'allow'], [P('m2'), T0 + 13100, 'deny']]],
   ['failed MCP result also gets a delivery window', [[M('mcp__serena__search_for_pattern', 'm3', 'a'), T0, 'allow'], [M('mcp__serena__search_for_pattern', 'm3', 'a', 'PostToolUseFailure'), T0 + 10000, 'allow'], [P('m3'), T0 + 10100, 'allow']]],
@@ -164,6 +174,7 @@ const sequences = [
 const timed = [
   ['a 100,000-digit sleep argument answers within 3 s', S('Bash', 'sleep ' + '9'.repeat(100000) + 'x'), 3000],
   ['a 700 KB Poll reply answers within 3 s', PP('q90', {content: '<event '.repeat(100000)}), 3000],
+  ['a 700 KB Poll reply of settled events answers within 3 s', PP('q92', {content: '<event kind="repl-eval" eval="1" status="settled">'.repeat(14000)}), 3000],
   ['a 400 KB script answers within 3 s', R('log(1);\n'.repeat(50000), 'q91', 'big'), 3000],
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
 ];

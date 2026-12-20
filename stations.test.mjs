@@ -24,6 +24,11 @@ const ps = command => sh(command, 'PowerShell');
 const js = (code, sid, id) => ({ hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 's' + (++seq), tool_input: { code }, ...(id ? { tool_use_id: id } : {}) });
 const end = (sid, id) => ({ hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: { code: 'log(1)' }, tool_response: { result: 'ok' } });
 const poll = sid => ({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id: sid, tool_input: {} });
+const collect = sid => ({ hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: sid, tool_use_id: 'c-' + sid, tool_input: {}, tool_response: { content: 'ok' } });
+// Async REPL (measured live 2026-12-19): the call returns "(dispatched #N)" at dispatch; the settle arrives later inside a Poll result.
+const dispatchEnd = (sid, id, number) => ({ hook_event_name: 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_use_id: id, tool_input: { code: 'log(1)' }, tool_response: '(dispatched #' + number + ')' });
+const pollResult = (sid, content) => ({ ...collect(sid), tool_response: { content } });
+const settledEvent = number => '<event nonce="n" kind="repl-eval" at="2026-12-19T22:00:02.000Z" eval="' + number + '" ms="1400" status="settled"></event>';
 const tpl = cmd => '$' + B + cmd + B;
 
 let failed = 0, passed = 0;
@@ -566,7 +571,9 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   const dir = newDir();
   plain(js('log(1)', 'p3', 'a'), T0, dir);
   plain(end('p3', 'a'), T0 + 5000, dir);
-  check('Poll: 5 s after the script ended is a wait', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+  // A synchronous end returned its result in the same tool result: its Poll is a wait. The first #4 fix let an uncollected end deliver for ten minutes.
+  check('Poll: 5 s after a synchronous script ended is a wait (was pass: ten minute window)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+  check('Poll: 6 minutes after a synchronous script ended is a wait (was pass: ten minute window)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 5000 + 360000, dir);
   const real = plain(poll('p3'), T0 + 10000, dir);
   if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after the end is denied and names its station', real.stdout.slice(0, 120));
 }
@@ -575,7 +582,32 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   plain(js('log(1)', 'p4', 'a'), T0, dir);
   plain(end('p4', 'a'), T0 + 1000, dir);
   check('Poll: a start 3 s old, already ended, still pairs with its Poll', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3000, dir);
-  check('Poll: 3 001 ms after that start is a wait', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
+  check('Poll: 3 001 ms after that start is a wait (was pass: ten minute window)', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
+}
+// Issue #4, async REPL: only the Poll result that carries the settle delivers the script.
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p7', 'a'), T0, dir);
+  plain(dispatchEnd('p7', 'a', 7), T0 + 200, dir);
+  plain(pollResult('p7', '<event nonce="n" kind="repl-status" pending="1">#7 running for 0s</event>'), T0 + 1100, dir);
+  check('Poll: a Poll result that only said the async script was running leaves it running', poll('p7'), 'pass', 'PollWithRunningScript', T0 + 20000, dir);
+  plain(pollResult('p7', settledEvent(8)), T0 + 21000, dir);
+  check('Poll: the settle of another script leaves it running', poll('p7'), 'pass', 'PollWithRunningScript', T0 + 30000, dir);
+  plain(pollResult('p7', settledEvent(7)), T0 + 31000, dir);
+  check('Poll: after the Poll result that delivered its settle, it is a wait', poll('p7'), 'block', 'PollWithNothingRunning', T0 + 40000, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p8', 'a'), T0, dir);
+  plain(dispatchEnd('p8', 'a', 7), T0 + 200, dir);
+  check('Poll: an async script that never settled still runs at the age limit', poll('p8'), 'pass', 'PollWithRunningScript', T0 + 7200000, dir);
+  check('Poll: an async script that never settled is forgotten 1 ms after the age limit', poll('p8'), 'block', 'PollWithNothingRunning', T0 + 7200001, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'p9', 'a'), T0, dir);
+  plain({ ...dispatchEnd('p9', 'a', 7), tool_response: '(dispatched #7) and then the real output' }, T0 + 200, dir);
+  check('Poll: a receipt followed by more text is a real result, so the script ended and its Poll is a wait', poll('p9'), 'block', 'PollWithNothingRunning', T0 + 20000, dir);
 }
 {
   const dir = newDir();

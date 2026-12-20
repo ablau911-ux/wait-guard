@@ -20,7 +20,13 @@
   "prefixChars": 36,
   "hashChars": 16,
   "recordFields": 3,
-  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT" },
+  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE" },
+  "replAsync": {
+    "dispatched": "^\\s*\\(dispatched #(\\d{1,12})\\)\\s*$",
+    "event": "<event\\b[^<>]{0,512}>",
+    "settled": ["\\skind=\"repl-eval\"", "\\sstatus=\"settled\""],
+    "number": "\\seval=\"(\\d{1,12})\""
+  },
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],
