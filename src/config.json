@@ -134,6 +134,8 @@
       "timeout": { "values": ["-k", "-s", "--kill-after", "--signal"], "switches": ["--preserve-status", "--foreground", "-v", "--verbose"] }
     },
     "evaluate": ["eval", "invoke-expression", "iex"],
+    "sourcing": ["source", "."],
+    "echoes": ["echo", "printf"],
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
     "interpreters": { "python": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "php": "-r" },
