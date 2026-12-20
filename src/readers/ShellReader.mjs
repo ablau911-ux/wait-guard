@@ -16,7 +16,16 @@ function hasPause(text) {
   }
   return false;
 }
-const threadSleep = new RegExp(shell.threadSleep, 'i');
+
+// These end only when something outside the command ends them, so under a
+// deadline they hold the foreground for as long as the deadline. A reader at
+// the end of a pipe closes it, and that ends them too.
+function runsForever(name, pipe) {
+  return shell.neverEnds.includes(name) && !pipe?.output;
+}
+const asyncPause = new RegExp(shell.asyncPause, 'i');
+const awaitedPause = new RegExp(shell.awaitedPause, 'i');
+const dotnetPause = new RegExp(shell.dotnetPause, 'i');
 const processWait = new RegExp(shell.processWait, 'i');
 const shortestSign = Math.min(...config.signs.map(word => word.length));
 const longestHead = Math.max(...shell.loop.map(name => name.length), ...shell.pauses.map(name => name.length));
@@ -24,6 +33,7 @@ const sequence = new RegExp(shell.sequence);
 const rangeHeader = new RegExp(shell.rangeHeader);
 const flags = Object.fromEntries(Object.entries(shell.commandFlags).map(([kind, pattern]) =>
   [kind, new RegExp(pattern, 'i')]));
+const mayWait = shell.mayWait.map(rule => ({ ...rule, pattern: rule.pattern && new RegExp(rule.pattern) }));
 
 function executable(path) {
   const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
@@ -238,11 +248,15 @@ function* commands(source, powershell, onComment) {
     if (ch === '(' && ((words[0]?.length <= longestHead &&
         (shell.loop.includes(words[0].toLowerCase()) || shell.pauses.includes(words[0].toLowerCase()))) ||
         (powershell && (words[0] === 'if' || word === 'if')) ||
-        shell.loop.includes(word.toLowerCase()) || threadSleep.test(word) || (powershell && processWait.test(word)))) {
+        shell.loop.includes(word.toLowerCase()) || dotnetPause.test(word) || (powershell && processWait.test(word)))) {
       finish();
       const end = afterGroup(source, i, powershell);
       words.push(source.slice(i, end));
-      i = end;
+      if (dotnetPause.test(words.at(-2))) {
+        const suffix = /^(?:\s*\.\w+\s*\([^()]*\))*/.exec(source.slice(end))[0];
+        if (suffix) words.push(suffix);
+        i = end + suffix.length;
+      } else i = end;
       continue;
     }
     if (ch === '>' || ch === '<' || (ch === '&' && next === '>') || (!word && /\d/.test(ch) && next === '>')) {
@@ -423,7 +437,7 @@ export class ShellReader {
       if (words.length) {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
-          const joins = this.command(words, quotes, docs, current, depth, pipe);
+          const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe);
           if (joins && !background) {
             if (jobs.length > 1) {
               const group = { parent: current.branch };
@@ -518,6 +532,7 @@ export class ShellReader {
         else if (wrapper.switches?.includes(flag) && wrapper.exec) break;
       }
       if (wrapper.remote) {
+        this.noteMayWait(name, words.slice(start), { ...context, text: words.join(' '), shell: true });
         return this.scan(words.slice(i + 1).join(' '), { ...context, powershell: false, ampersand: true }, depth + 1);
       }
       if (name === shell.deadline) {
@@ -536,11 +551,14 @@ export class ShellReader {
     const posix = shell.posix.includes(name);
     const powershell = shell.powershell.includes(name);
     const interpreter = /^([a-z]+)\d+(?:\.\d+)*$/.exec(name)?.[1] ?? name;
-    if (name === shell.wait) return true;
     const inline = Object.hasOwn(shell.interpreters, interpreter);
     const args = words.slice(i);
     const text = words.length === 1 ? words[0] : words.join(' ');
     const fact = { ...context, text, shell: true };
+    if (name === shell.wait) {
+      this.noteMayWait(name, args, fact);
+      return true;
+    }
     const before = this.items.length;
     if (pipe && (posix || powershell || name === shell.cmd || inline)) {
       // Filters can pass input to another interpreter. Consume each prefix once.
@@ -569,7 +587,7 @@ export class ShellReader {
       if (!script && hasPause(args.join(' '))) this.unread(text, context);
       this.scan(script, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
     } else if (inline) {
-      const flag = args.findIndex(arg => arg === shell.interpreters[interpreter] || arg === '<<<');
+      const flag = args.findIndex(arg => shell.interpreters[interpreter].includes(arg) || arg === '<<<');
       const code = flag >= 0 ? args[flag + 1] : docs.at(-1)?.body;
       if (code) {
         this.inline(code, { ...fact, text: flag >= 0 ? text : code }, interpreter);
@@ -577,7 +595,8 @@ export class ShellReader {
       }
     } else if (context.powershell && processWait.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
-    } else if (threadSleep.test(name)) {
+    } else if (dotnetPause.test(name)) {
+      if (asyncPause.test(name) && !awaitedPause.test(args.slice(1).join(' '))) return;
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
       const flag = args.findIndex(arg => shell.secondFlags.includes(arg.toLowerCase()) || shell.msFlags.includes(arg.toLowerCase()));
@@ -597,6 +616,8 @@ export class ShellReader {
     } else if (shell.waiters.includes(name) || (shell.waiterRunners.includes(name) &&
         shell.waiters.includes(args.find(arg => !arg.startsWith('-'))))) {
       this.items.push({ ...fact, type: 'unknown' });
+    } else if (deadline < Infinity && runsForever(name, pipe)) {
+      this.items.push({ ...fact, type: 'follow', name });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
       // A project script named like an endless tool (./watch) is a file, not that tool.
@@ -626,7 +647,19 @@ export class ShellReader {
         if (doc.body && net.catch(doc.body).length) this.items.push({ ...fact, type: 'mention', text: doc.body });
       }
     }
+    this.noteMayWait(name, args, fact);
     if (deadline < waitMs) this.cap(before, deadline, context);
+  }
+
+  // A limit that depends on the network or on another process is a wait that
+  // may last that long. The guard cannot measure it, so it notes the command
+  // and the clock times it.
+  noteMayWait(name, args, fact) {
+    const lower = args.map(arg => arg.toLowerCase());
+    if (mayWait.some(rule => rule.tools.includes(name) &&
+        (!rule.pattern || lower.some(arg => rule.pattern.test(arg))))) {
+      this.items.push({ ...fact, type: 'unknown' });
+    }
   }
 
   // Preserve argument boundaries for argv runners (especially sh -c).
@@ -748,14 +781,13 @@ export class ShellReader {
         } else argument.words.push(token);
       }
       if (token === '(') {
-        stack.push(pending ? { name: pending, argument: pending !== shell.inlineTimer } : null);
+        // The length is argument number target, counting from zero.
+        const target = pending ? shell.inlineArgument[pending] ?? 0 : 0;
+        stack.push(pending ? { name: pending, target, index: 0, argument: target === 0 } : null);
       } else {
-        if (pending && pending !== shell.inlineTimer) emit(pending, token);
+        if (pending && !shell.inlineArgument[pending]) emit(pending, token);
         if (token === ')') stack.pop();
-        else if (token === ',' && frame?.name === shell.inlineTimer && !frame.timerArgument) {
-          frame.argument = true;
-          frame.timerArgument = true;
-        }
+        else if (token === ',' && frame && ++frame.index === frame.target) frame.argument = true;
       }
       const name = token.toLowerCase();
       pending = Object.hasOwn(shell.inlineCalls, name) ? name : undefined;
