@@ -556,7 +556,8 @@ export class ShellReader {
     if (depth) this.remaining -= source.length;
     const stack = [];
     const jobs = [];
-    const jobNames = new Set();
+    const jobNames = new Map();
+    const boundedJobs = new Set();
     const conditions = [];
     let current = context;
     let previous = '';
@@ -598,18 +599,37 @@ export class ShellReader {
           current = { ...condition.parent, branch: { group: condition.group } };
         }
       }
-      // Assigned job bodies are already scanned as work. Only join variables
-      // whose Start-Job block has closed in this command.
+      // Reads preserve identity. A write invalidates only its target.
       const assignment = context.powershell && head?.startsWith('$') &&
-        /^(\$\w+)\s*=\s*([^\s]*)/.exec(words.join(' ').toLowerCase());
-      if (assignment) jobNames.delete(assignment[1]);
-      // Scoped writes and compound assignments cannot preserve identity reliably.
-      if (context.powershell && /^\$/.test(head || '') && !assignment) jobNames.clear();
-      if (head === shell.waitJob && words.length > 1 && jobNames.size &&
-          words.slice(1).join(' ').toLowerCase().split(/\s*,\s*/).every(name => jobNames.has(name))) {
-        words = [];
+        /^\$(?:\w+:)?(\w+)\s*(=|[-+*/%]=|\+\+|--|\?\?=)\s*(\S*)/.exec(words.join(' ').toLowerCase());
+      if (assignment) jobNames.delete('$' + assignment[1]);
+      if (head === shell.removeVariable) {
+        for (const name of words.slice(1).join(' ').toLowerCase().split(/[\s,]+/)) {
+          jobNames.delete('$' + name);
+        }
       }
-      const job = head === shell.job;
+      const receive = head === shell.receiveJob && words.some(word => word.toLowerCase() === shell.receiveWait);
+      if (head === shell.waitJob || receive) {
+        const args = words.slice(1).map(word => word.toLowerCase());
+        const timeout = receive ? -1 : args.indexOf(shell.timedWait[head]);
+        const refs = args.filter((arg, i) => !shell.jobFlags.includes(arg) && arg !== shell.receiveWait &&
+          (timeout < 0 || (i !== timeout && i !== timeout + 1)));
+        const bodies = refs.join(' ').split(/\s*,\s*/).map(name => jobNames.get(name));
+        if (bodies.every(Boolean)) {
+          // A later unbounded join still needs the full body, even after a timeout.
+          for (const body of bodies) {
+            if (timeout < 0) {
+              body.joined = true;
+              boundedJobs.delete(body);
+            } else if (!body.joined) boundedJobs.add(body);
+          }
+          if (timeout < 0) words = [];
+        } else if (receive) {
+          this.items.push({ ...current, type: 'follow', name: head, text: words.join(' '), shell: true });
+          words = [];
+        }
+      }
+      const job = shell.job.includes(head);
       const pipeline = shell.pipelineLoop.includes(head) && end === '{';
       const loop = pipeline || shell.loop.includes(head) || (head === 'do' && end === '{');
       const group = end === '(' || end === '{';
@@ -629,7 +649,8 @@ export class ShellReader {
         const alternative = end === '{' && (head === 'if' || head === 'else') ? condition : undefined;
         stack.push({ parent: alternative ? condition.parent : current, start, spin, closer, header,
           doWhile: head === 'do', empty: true, alternative,
-          jobName: end === '{' && assignment?.[2] === shell.job && assignment[1] });
+          jobName: end === '{' && assignment?.[2] === '=' && !head.includes(':') &&
+            shell.job.includes(assignment[3]) && '$' + assignment[1] });
         current = next;
         if (loop) {
           if (cmdDo >= 0) words = words.slice(cmdDo + 1);
@@ -674,7 +695,7 @@ export class ShellReader {
         if (frame.spin && frame.empty && frame.start === this.items.length) {
           this.items.push({ type: 'busy', text: frame.header, shell: true, ...current });
         }
-        if (frame.jobName && stack.length === 1) jobNames.add(frame.jobName);
+        if (frame.jobName && stack.length === 1) jobNames.set(frame.jobName, { start: frame.start, end: this.items.length });
         closed = frame.start;
         trailingWhile = frame.doWhile;
         current = stack.pop().parent;
@@ -687,6 +708,7 @@ export class ShellReader {
       // The PowerShell call operator stands alone in front of the command it runs.
       call = context.powershell && end === '&' && !originalLength;
     }
+    for (const body of boundedJobs) jobs.push([body.start, body.end]);
     // Only jobs still outstanding at the end of this shell are background.
     for (const [from, to] of jobs) this.backgrounds.set(from, Math.max(to, this.backgrounds.get(from) ?? 0));
   }
