@@ -470,6 +470,30 @@ for (const [name, code] of [
   ['eval of code from a call', 'await eval(decode(blob))'],
   ['new Function with code from a call', 'await new Function(decode(blob))()'],
   ['indirect eval on globalThis', 'await globalThis.eval(atob(blob))'],
+  // Issue #59: eval and Function called through a member, a comma group, call or apply are read like a direct call.
+  ['indirect eval on window with a long sleep', "await window.eval('sleep(60000)')"],
+  ['indirect eval on globalThis with a long sleep', "await globalThis.eval('sleep(60000)')"],
+  ['comma form of eval with a long sleep', "await (0, eval)('sleep(60000)')"],
+  ['comma form of eval on window with a long sleep', "await (0, window.eval)('sleep(60000)')"],
+  ['eval.call with a long sleep', "await eval.call(null, 'sleep(60000)')"],
+  ['eval.apply with a long sleep', "await eval.apply(null, ['sleep(60000)'])"],
+  ['eval.call on globalThis with a long sleep', "await globalThis.eval.call(null, 'sleep(60000)')"],
+  ['comma form of Function with a long sleep', "await (0, Function)('return sleep(60000)')()"],
+  ['Function.call with a long sleep', "await Function.call(null, 'return sleep(60000)')()"],
+  ['Function.call with a parameter name before the body', "await Function.call(null, 'ms', 'return sleep(60000)')()"],
+  ['Function.apply with a long sleep', "await Function.apply(null, ['return sleep(60000)'])()"],
+  ['Function on window with a long sleep', "await window.Function('return sleep(60000)')()"],
+  ['indirect eval on window with code from a call', 'await window.eval(decode(blob))'],
+  ['comma form of eval with code from a call', 'await (0, eval)(decode(blob))'],
+  ['eval.call with code from a call', 'await eval.call(null, decode(blob))'],
+  ['eval.apply with code from a call', 'await eval.apply(null, [decode(blob)])'],
+  ['eval.apply with a list the reader cannot see', 'await eval.apply(null, args)'],
+  ['comma form of Function with code from a call', 'await (0, Function)(decode(blob))()'],
+  ['Function.call with code from a call', 'await Function.call(null, decode(blob))()'],
+  ['Function.apply with code from a call', 'await Function.apply(null, [decode(blob)])()'],
+  ['Function on window with code from a call', 'await window.Function(decode(blob))()'],
+  ['window key with a long sleep', "await window['sleep'](60000)"],
+  ['window key from a call', 'await window[pick()](60000)'],
   ['shell command decoded by Buffer.from', "await $(Buffer.from('c2xlZXAgNjA=', 'base64').toString())"],
   ['shell command held in a decoded constant', "const c = atob('c2xlZXAgNjA='); await $(c)"],
   ['shell command joined from an array held in a constant', "const cmd = ['sleep', '60'].join(' '); await $(cmd)"],
@@ -496,6 +520,22 @@ check('hidden pause: a long command held in a constant still blocks', js("const 
 check('hidden pause: code that is not awaited holds no pause', js('eval(atob(blob))'), 'pass');
 uncaught('hidden pause: a key on an ordinary object', js('await obj[key]()'));
 uncaught('hidden pause: JSON.parse is ordinary work', js("const o = JSON.parse('{\"a\":1}'); log(o)"));
+// Issue #59: the same forms with a short or no wait are judged by what they say; a name on an ordinary object or a call's own arguments is not eval.
+check('indirect eval: window.eval with a short sleep is judged by what it says', js("await window.eval('sleep(2000)')"), 'pass', 'ShortPause');
+check('indirect eval: window.eval with no wait', js("await window.eval('1+1')"), 'pass');
+check('indirect eval: the comma form with a short sleep is judged by what it says', js("await (0, eval)('sleep(2000)')"), 'pass', 'ShortPause');
+check('indirect eval: the comma form with no wait', js("await (0, eval)('1+1')"), 'pass');
+check('indirect eval: eval.call with a short sleep is judged by what it says', js("await eval.call(null, 'sleep(2000)')"), 'pass', 'ShortPause');
+check('indirect eval: eval.call with no wait', js("await eval.call(null, '1+1')"), 'pass');
+check('indirect eval: eval.apply with a short sleep is judged by what it says', js("await eval.apply(null, ['sleep(2000)'])"), 'pass', 'ShortPause');
+check('indirect eval: eval.apply with no wait', js("await eval.apply(null, ['1+1'])"), 'pass');
+check('indirect eval: Function.call with a short sleep is judged by what it says', js("await Function.call(null, 'return sleep(2000)')()"), 'pass', 'ShortPause');
+check('indirect eval: Function.call with no wait', js("await Function.call(null, 'return 1')()"), 'pass');
+check('indirect eval: code that is not awaited holds no pause', js('(0, eval)(decode(blob))'), 'pass');
+check('indirect eval: eval on an ordinary object is ordinary work', js('await obj.eval(decode(blob))'), 'pass');
+check('indirect eval: eval.call on an ordinary object is ordinary work', js("await obj.eval.call(null, 'sleep(60000)')"), 'pass');
+check('indirect eval: the comma form on an ordinary object is ordinary work', js('await (0, obj.eval)(decode(blob))'), 'pass');
+check('indirect eval: eval among the arguments of a call is not a call of eval', js('await run(0, eval)(decode(blob))'), 'pass');
 
 console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' passed');
 process.exit(failed ? 1 : 0);
