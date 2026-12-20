@@ -94,7 +94,7 @@
     "curl limit": "(?<![\\w-])curl(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z]*m|--max-time)(?![a-z-])",
     "flock limit": "(?<![\\w-])flock\\s(?:[^;&|\\n]{0,200}\\s)?(?:-w|--wait|--timeout)(?![a-z-])",
     "read limit": "(?<![\\w-])read\\s(?:[^;&|\\n]{0,200}\\s)?-[a-z]*t(?![a-z-])",
-    "hidden code": "\\b(?:eval|new\\s+function)\\s*\\(|\\b(?:globalthis|self|tools)\\s*(?:\\?\\.\\s*)?\\[|\\bawait[\\s(]*\\$\\s*\\(\\s*\\[|\\b(?:atob|buffer\\s*\\.\\s*from|string\\s*\\.\\s*fromcharcode|decodeuricomponent|unescape)\\s*\\("
+    "hidden code": "\\b(?:eval|new\\s+function)\\s*\\(|\\b(?:eval|function)\\s*(?:\\)\\s*\\(|\\.\\s*(?:call|apply)\\s*\\()|\\b(?:globalthis|self|window)\\s*\\??\\.\\s*function\\s*\\(|\\b(?:globalthis|self|window|tools)\\s*(?:\\?\\.\\s*)?\\[|\\bawait[\\s(]*\\$\\s*\\(\\s*\\[|\\b(?:atob|buffer\\s*\\.\\s*from|string\\s*\\.\\s*fromcharcode|decodeuricomponent|unescape)\\s*\\("
   },
   "shell": {
     "units": { "us": 0.001, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000 },
@@ -252,7 +252,7 @@
     "references": ["then", "setTimeout"],
     "timers": ["sleep", "setTimeout", "waitForTimeout"],
     "atomic": ["wait", "waitAsync"],
-    "globals": ["self", "globalThis"],
+    "globals": ["self", "globalThis", "window"],
     "regexBefore": ["(", "[", "{", ",", "=", "=>", ":", ";", "?", "!", "&", "|", "+", "-", "*", "%", "~", "<", ">", "return", "throw", "case", "await", "yield", "typeof", "void", "delete", "in", "of", "else", "do"],
     "clock": ["Date", "performance", "hrtime"],
     "declarations": ["const", "let", "var"],
@@ -265,6 +265,7 @@
     "evaluators": ["eval"],
     "constructors": ["Function"],
     "reflect": "Reflect",
+    "call": "call",
     "apply": "apply",
     "decoders": ["atob", "Buffer.from", "String.fromCharCode", "decodeURIComponent", "unescape", "eval", "Function"]
   }

@@ -1131,7 +1131,7 @@ export class ScriptReader {
     let i = via ? via.i : w[open - 1] === '?.' ? open - 2 : open - 1;
     let offset = 0;
     if (!via) {
-      if (w[i] === 'call' && w[i - 1] === '.') {
+      if (w[i] === js.call && w[i - 1] === '.') {
         i -= 2;
         offset++;
       }
@@ -1410,8 +1410,37 @@ export class ScriptReader {
     this.items.push(outer);
   }
 
+  // The ( of a plain group around a name, as in (0, eval) or (eval). A ( that
+  // opens the arguments of a call is not one.
+  grouped(start, close) {
+    const { words: w, pairs } = this;
+    const open = w[close] === ')' ? pairs[close] : undefined;
+    if (!(open < start) || w[open] !== '(' || (open !== start - 1 && w[start - 1] !== ',')) return;
+    const before = w[open - 1];
+    if (open > 0 && (identifier.test(before) || before === ']') && !js.regexBefore.includes(before)) return;
+    return open;
+  }
+
+  // The argument that holds the code: the first of eval(code), the last of
+  // Function(code), since the ones before it name parameters. call(thisArg, ...)
+  // skips its first argument. apply(thisArg, list) takes them from a list; false
+  // means a list the reader cannot see.
+  codeOf(open, via, maker) {
+    const { words: w, pairs } = this;
+    let args = this.parts(open);
+    if (via === js.apply) {
+      const [first, last] = args[1] ? this.initializer(...args[1]) : [];
+      if (first === undefined) return;
+      if (w[first] !== '[' || pairs[first] !== last - 1) return false;
+      args = this.parts(first);
+    } else if (via) args = args.slice(1);
+    return maker ? args.at(-1) : args[0];
+  }
+
   // eval(code) and new Function(code)(): a code string that resolves to plain
-  // text is read as a script of its own. Any other code is hidden.
+  // text is read as a script of its own. Any other code is hidden. The same
+  // holds for window.eval(code), (0, eval)(code), eval.call(thisArg, code) and
+  // eval.apply(thisArg, [code]), and for Function in those forms.
   evaluate(i, context) {
     const { words: w, pairs } = this;
     const maker = js.constructors.includes(w[i]);
@@ -1420,20 +1449,26 @@ export class ScriptReader {
       if (!js.globals.includes(w[i - 2])) return;
       start = i - 2;
     } else if (maker && w[i - 1] === 'new') start = i - 1;
-    const open = i + 1;
+    let next = i + 1;
+    const group = this.grouped(start, next);
+    if (group !== undefined) {
+      start = group;
+      next++;
+    }
+    const via = w[next] === '.' && w[next + 2] === '(' && [js.call, js.apply].includes(w[next + 1]) ? w[next + 1] : undefined;
+    const open = via ? next + 2 : next;
     const close = pairs[open];
-    if (!(close > open)) return;
+    if (w[open] !== '(' || !(close > open)) return;
     let end = close + 1;
     if (maker) {
       // new Function(code) only builds the function. It matters once called.
       if (w[end] !== '(' || !(pairs[end] > end)) return;
       end = pairs[end] + 1;
     }
-    const args = this.parts(open);
-    const range = maker ? args.at(-1) : args[0];
-    if (!range) return;
+    const range = this.codeOf(open, via, maker);
+    if (range === undefined) return;
     const awaited = this.isAwaited(start, context);
-    const code = this.value(range, context.values);
+    const code = range && this.value(range, context.values);
     if (typeof code !== 'string' || code.includes('$' + '{') || this.depth >= config.maxDepth) {
       if (awaited) this.hidden(start, end, context);
       return;
@@ -1507,7 +1542,7 @@ export class ScriptReader {
       else if (word === 'Promise') scope = this.promise(i, context);
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
       else if (word === js.reflect) scope = this.reflect(i, context);
-      else if (w[i + 1] === '(' && (js.evaluators.includes(word) || js.constructors.includes(word))) this.evaluate(i, context);
+      else if (js.evaluators.includes(word) || js.constructors.includes(word)) this.evaluate(i, context);
       else if (this.bracket(i)) scope = this.computed(i, context);
       else if (word === '$' || word === js.tools) this.snippet(i, context);
       else if (word === 'await') this.awaiting(i, context);
