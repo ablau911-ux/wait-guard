@@ -21,9 +21,11 @@ Station order matters. Shell calls first check background work and quoted mentio
 ## Current rules
 
 - Foreground pauses of 30 seconds or more are blocked. Sequential pauses add up; parallel pauses are not added as if sequential.
+- Pauses also add up across calls: a call that starts within 15 seconds of the end of the previous pause continues the chain, and a new user message starts a fresh count. A shell pause announced by a script call is counted once, not at both steps.
+- Script files that a command runs are read in the supported shapes: a known long pause inside the file is blocked.
 - A pause inside an unbounded polling loop is blocked. A bounded loop can pass when its maximum total wait is below 30 seconds.
 - `setInterval` of 5 seconds or more and endless follow commands are blocked.
-- A delay whose duration cannot be determined is blocked in the supported shapes.
+- A delay whose duration cannot be determined is blocked in the supported shapes when it is written inline in the command or script. The same shape found inside a script file is noted and passes, because static reading cannot tell which branch of a real script runs.
 - Real background jobs, short necessary pauses, deadlines around real work, and text that merely mentions a wait pass.
 - Unclassified shapes pass with a note. The guard does not claim to parse every language or every way to construct a command at runtime.
 

@@ -15,14 +15,17 @@ The current checkout contains the round-7 classifier and a Codex adapter. It sup
 
 Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PLAN-codex.md`, `CODEX-BEHAVIOUR.md`, and [the round-5 README](docs/README-round5.md). They record decisions and measurements from earlier revisions; use current code and verification results for current behavior. The detailed Codex behavior file contains local rollout identifiers (session file names, time stamps and token totals); a scan found no secrets, names, paths or command text, and the owner approved publishing it on 2026-12-20 (#46).
 
-## Current verification, 2026-12-19
+## Current verification, 2026-12-20
 
-- `node stations.test.mjs`: **291/291 passed**, including fractional-bound loop regressions.
-- `node wait-guard.test.mjs`: **130/130 passed**. Corrected stale expectations: nine 2-second pauses total 18 seconds and pass; an invalid decimal sleep suffix fails immediately and passes; unknown durations remain denied.
-- `node poll-edge-cases.test.mjs`: **28 cases passed (98 hook calls)**.
-- The full adversarial runners remain red: two stale expectations in contract-and-fuzz and four in script-evasion. See [the bugfix report](reports/bugfix-gitea-2026-12-19.md) for per-issue outcomes and blockers.
-- Direct synthetic calls to both the source and installed Codex adapter returned a `LongPause` denial for a 45-second foreground pause. The command text was not executed.
-- Codex hooks were registered and enabled locally. The work board records a fresh-session live denial on 2026-12-19 at 04:54 UTC; this bugfix session has not independently repeated that host check.
+Observed on main `2e50969`:
+
+- `node stations.test.mjs`: **1348 passed**.
+- `node wait-guard.test.mjs`: **248 passed**.
+- `node poll-edge-cases.test.mjs`: **88 edge cases passed (400 hook calls)**.
+- The adversarial runners all hold with no break: state-and-concurrency 156, script-evasion 174, shell-evasion 197, contract-and-fuzz 522. `node break/replay-history.test.mjs`: 47 passed.
+- `node break/stall-suite/wg-stall-suite.mjs wait-guard.mjs`: 161 cases, 160 OK, 0 holes, 0 wrong blocks, 1 skipped.
+- Live host checks in Claude Code with the installed copy, real tool calls on the same day: a script file holding a straight 60-second sleep was denied; a product-style script whose watch loop is not reached ran; three calls in one reply with a 9-second shell pause each ran, and a fourth right after was denied at 36 seconds. A second session doing unrelated work started a local server through the guard without a block.
+- Codex: a direct synthetic call to the installed adapter copy of this revision returned a `LongPause` denial; the command text was not executed. A live Codex host denial was not repeated on this date.
 
 See [Verification](docs/VERIFICATION.md) before relying on the guard. Do not treat passing tests, a configured hook, or a direct adapter response as proof of live enforcement.
 
@@ -40,5 +43,14 @@ Expected response: JSON with `hookSpecificOutput.permissionDecision` set to `den
 ## Boundaries
 
 The default foreground pause threshold is 30 seconds. The interval threshold is 5 seconds. The hook does not parse every language or dynamically generated command. Unsupported shapes can pass. Codex does not issue a new pre-hook for `write_stdin` result collection, so repeated collection is outside this adapter's reach. The hook should guide agents toward completion events or a board listener; it does not replace application-level job orchestration.
+
+Known limits accepted on 2026-12-20 (numbers are tracker tickets):
+
+- A pause of unknown length found inside a script **file** that a command runs (a loop of unknown rounds, a timer of unknown length) is noted and passes. Static reading cannot tell which branch of a real script runs, and real product scripts and server starts were being denied. The same shapes written inline stay blocked, a known long pause inside a file stays blocked, and the after-call clock still reports a long run (#168).
+- A known interval of 5 seconds or more inside a script file is still blocked, so a server with such a refresh timer can be denied (#168).
+- A tool reached through a computed name inside a script loop can be blocked as a pause loop (#163).
+- A network call with a long time cap is not judged (#165).
+- Rare wait words (`select.select`, `threading.Event().wait`, `ManualResetEvent.WaitOne`, a date busy loop) pass (#166).
+- A shell pause announced by a script call is matched to its shell step by length: an announced step that never runs can excuse one later direct shell step of the same length, and a shell step that starts more than 15 seconds after its script step was checked drops out of the pause sum (#164).
 
 Released under the MIT License. See [LICENSE](LICENSE).
