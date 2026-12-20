@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,59 @@ function call(dir, event, at = now, args = []) {
 const state = () => mkdtempSync(join(tmpdir(), 'wg-review-'));
 const pre = (tool_name, tool_input, extra = {}) => ({
   hook_event_name: 'PreToolUse', tool_name, tool_input, session_id: 'review', ...extra,
+});
+
+const watchdog = fileURLToPath(new URL('tests/fixtures/cdp-run4w.cjs', root)).replaceAll('\\', '/');
+const checker = 'node "' + watchdog + '" run-combo.steps.json incident.log';
+const shellScript = command => 'await $' + String.fromCharCode(96) + command + String.fromCharCode(96);
+
+test('#176 real checker watchdog passes through shell hook', () => {
+  assert.equal(call(state(), pre('Bash', { command: checker })), undefined);
+});
+
+test('#176 real checker passes through REPL after 25 s of real pauses', () => {
+  const dir = state();
+  let at = now;
+  for (const ms of [5000, 8000, 12000]) {
+    assert.equal(call(dir, pre('REPL', { code: 'await sleep(' + ms + ')' }), at), undefined);
+    at += ms;
+  }
+  assert.equal(call(dir, pre('REPL', { code: shellScript(checker) }), at), undefined);
+  assert.equal(call(dir, pre('Bash', { command: checker }), at), undefined);
+  const reason = call(dir, pre('REPL', { code: 'await sleep(6000)' }), at).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /LongPause.*pauses add up to 31 s across 4 calls/);
+});
+
+test('#176 real long shell and file pauses remain blocked', () => {
+  const dir = state();
+  const file = join(dir, 'real-sleep.mjs');
+  writeFileSync(file, 'await new Promise(resolve => setTimeout(resolve, 60000));');
+  for (const command of ['sleep 45', 'node "' + file.replaceAll('\\', '/') + '"']) {
+    const reason = call(dir, pre('Bash', { command })).hookSpecificOutput.permissionDecisionReason;
+    assert.match(reason, /LongPause.*combined pauses reach the limit/);
+  }
+});
+
+test('#176 watchdog does not excuse a real pause in the same file', () => {
+  const dir = state();
+  const file = join(dir, 'watchdog-sleep.mjs');
+  writeFileSync(file, 'setTimeout(() => { process.exit(3); }, 110000);\n' +
+    'await new Promise(resolve => setTimeout(resolve, 60000));');
+  const reason = call(dir, pre('Bash', { command: 'node "' + file.replaceAll('\\', '/') + '"' })).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /LongPause/);
+});
+
+test('#176 ordinary timers, conditional exits and callback pauses remain blocked', () => {
+  for (const code of [
+    'setTimeout(run, 60000);',
+    'setTimeout(() => { console.log("process.exit(3)"); }, 60000);',
+    'setTimeout(() => { if (false) process.exit(3); }, 60000);',
+    'setTimeout(() => { sleep(60000); process.exit(3); }, 110000);',
+  ]) {
+    const command = 'node -e ' + JSON.stringify(code);
+    const reason = call(state(), pre('Bash', { command })).hookSpecificOutput.permissionDecisionReason;
+    assert.match(reason, /LongPause/, code);
+  }
 });
 
 test('#174 unary plus short pause passes like an unsigned pause', () => {
