@@ -38,8 +38,9 @@ async function run() {
     event.privateInput = true;
     if (event.tool === 'Bash' && process.argv.includes('--powershell')) event.powershell = true;
   }
+  let result;
   if (event.hook === 'PreToolUse' || event.explain) {
-    const result = await inspect(event);
+    result = await inspect(event);
     if (event.explain) return result;
     if (result.bin === 'block') {
       const { station, reason } = result.items.find(item => item.bin === 'block');
@@ -59,6 +60,15 @@ async function run() {
     ScriptLog.append(event);
   } catch {
     // Script history and timing are independent best-effort writes.
+  }
+  if (result?.pause) {
+    try {
+      // An allowed pause joins the running sum of this caller's pauses.
+      const { PauseLog } = await import('./src/PauseLog.mjs');
+      new PauseLog(event).append(result.pause);
+    } catch {
+      // Without the row the next call starts a new sum.
+    }
   }
   if (config.endEvents.includes(event.hook)) {
     const { Clock } = await import('./src/Clock.mjs');

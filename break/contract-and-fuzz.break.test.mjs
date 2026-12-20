@@ -264,7 +264,25 @@ if (freeDrive) {
   expect('one caller keeps one state file', 'state_poison', 'medium', readdirSync(dir).length, 1, 'One key per caller; no stray temp or backup files'); }
 { const dir = newDir(); const quiet = [bash('sleep 60'), bash('ls'), ps('Start-Sleep 60'), serena('ls'), pollEv(S('x')), repl('await sleep(60000)'), { ...bash('ls'), hook_event_name: 'Stop' }, { ...bash('ls'), hook_event_name: 'PostToolUse' }, { hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: S('x'), tool_input: {} }];
   for (const e of quiet) call(e, { dir });
-  expect('events that are not a REPL start or end write no state', 'resource', 'low', readdirSync(dir).join(), '', 'Only REPL Pre and Post events touch the state folder'); }
+  expect('events that are not a REPL start or end write no state, except a PAUSE row for a call with an allowed pause', 'resource', 'low', readdirSync(dir).join(), '', 'Only REPL Pre and Post events and a call with an allowed pause touch the state folder; no call in this list has one');
+}
+// Own state folder, so these two checks test only their own claim. The Serena shell and the Poll PostToolUse of the case above write rows of their own (TOOL_START, COLLECT); they are left out here.
+{ const dir = newDir(); const pauser = S('pz'); const snap = () => readdirSync(dir).map(n => n + NL + readFileSync(join(dir, n), 'utf8')).join('|');
+  call(bash('sleep 5', { session_id: pauser }), { dir, now: T0 });
+  const kinds = readdirSync(dir).length === 1 ? readFileSync(logFile(dir), 'utf8').split(NL).filter(Boolean).map(l => JSON.parse(l)[0]).join() : 'files: ' + readdirSync(dir).join();
+  expect('a call with an allowed pause writes one PAUSE row and no other row', 'resource', 'low', kinds, 'PAUSE', 'The pause row is the only state a Bash pause leaves');
+  const filed = snap();
+  const silent = [bash('sleep 60'), bash('ls'), ps('Start-Sleep 60'), pollEv(S('x')), repl('await sleep(60000)'), { ...bash('ls'), hook_event_name: 'Stop' }, { ...bash('ls'), hook_event_name: 'PostToolUse' }, bash('ls', { session_id: pauser })];
+  for (const e of silent) call(e, { dir, now: T0 + 1000 });
+  expect('calls without a pause write nothing after a PAUSE row', 'resource', 'low', snap() === filed ? 'unchanged' : 'changed', 'unchanged', 'Only a call with an allowed pause writes'); }
+{ const c = S('plant'); const plant = (dir, rows) => writeFileSync(join(dir, callerKey({ session_id: c }) + '.log'), rows.join(NL) + NL);
+  const sleep25 = () => bash('sleep 25', { session_id: c }); const whole = JSON.stringify(['PAUSE', T0, 20000]);
+  { const dir = newDir(); plant(dir, [whole]);
+    expect('a whole PAUSE row of the same caller is added to a new pause', 'state_poison', 'medium', run(sleep25(), { dir, now: T0 }), 'deny', 'A pause of 20 s filed an instant ago and a pause of 25 s reach 30 s'); }
+  { const dir = newDir(); plant(dir, ['["PAUSE","x",25000]', '["PAUSE",1800000000000,"25000"]', '["PAUSE",1800000000000,-25000]', '["PAUSE",1800000000000,0]', '["PAUSE",1800000000000,null]', '["PAUSE",1800000000000,1e999]', '["PAUSE",1800000000000]', '["PAUSE",1800000000000,25000,1]', '["PAUSED",1800000000000,25000]', '{"PAUSE":25000}', 'PAUSE', '["PAUSE",1800000000000,25000']);
+    expect('rows that are not a whole PAUSE row add nothing', 'state_poison', 'medium', run(sleep25(), { dir, now: T0 }), 'allow', 'Only a row with a start time and a positive length counts'); }
+  { const dir = newDir(); const filler = JSON.stringify(['START', 'x'.repeat(40), T0]); plant(dir, [...Array(40000).fill(filler), whole]);
+    expect('a 2 MB state file still gives its newest PAUSE row, inside 2 s', 'resource', 'medium', run(sleep25(), { dir, now: T0 }), 'deny', 'Only the end of the state file is read'); } }
 { const parent = newDir(); const dir = join(parent, 'state'); const ids = ['../../evil', '..', '.', 'C:\\x\\y', 'con', 'NUL', 'aux.txt', 'a:b', 'a b', 'trailing.', '/abs/path', 'עברית', '😀', 'x'.repeat(300), String.fromCharCode(0) + 'nul', 'a\nb', '*?<>|"', '%TEMP%', '\\\\server\\share'];
   const bad = ids.filter(id => sequence([[replStart(id, 'a'), T0, 'allow'], [pollEv(id), T0 + 20000, 'allow']], { dir }) !== 'ok').map(id => JSON.stringify(id.slice(0, 20)));
   expect('odd session ids pair start and Poll', 'state_poison', 'medium', bad.join(' ') || 'all paired', 'all paired', 'The session id only seeds a hashed file name; any text must work');
