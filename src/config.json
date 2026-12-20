@@ -90,6 +90,7 @@
   ],
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS|\\bfor\\s*\\(\\s*;\\s*;\\s*\\)|\\bwhile\\s*\\(\\s*\\$?(?:true|1)\\s*\\)|\\}\\s*(?:until|while)\\s*\\(",
   "shapes": {
+    "script tool": "\\b(?:Bash|PowerShell|mcp__serena__execute_shell_command)\\s*\\(|\\}\\s*=\\s*tools\\b",
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
     "promise": "\\bnew\\s+promise\\s*\\(|\\bpromise\\s*\\.\\s*(?:any|race)\\s*\\(",
     "script file": "(?<![\\w.-])(?:bash|sh|zsh|dash|ksh|node\\d*|python[\\d.]*)(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?[^\\s;&|]*\\.(?:sh|bash|js|mjs|cjs|py)(?![\\w.])",

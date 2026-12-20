@@ -322,9 +322,36 @@ export class ScriptReader {
     const bodies = [];
     this.initializers = new Map();
     this.members = new Map();
+    this.toolCalls = new Map();
+    const visible = Object.assign(Object.create(null), Object.fromEntries(config.shellTools.map(name => [name, name])));
+    const declarations = new Map();
+    const scopes = [-1];
+    const declare = (name, value) => {
+      const start = scopes.at(-1);
+      if (start === -1) visible[name] = value;
+      else {
+        if (!declarations.has(start)) declarations.set(start, new Map());
+        declarations.get(start).set(name, value);
+      }
+    };
     for (let i = 0; i < w.length; i++) {
       while (bodies.length && bodies.at(-1).end <= i) bodies.pop();
       const owner = bodies.at(-1);
+      while (scopes.length > 1 && pairs[scopes.at(-1)] <= i) scopes.pop();
+      if (w[i] === '{' && pairs[i] > i) {
+        scopes.push(i);
+        if (owner?.start === i + 1) {
+          for (const [a] of owner.parameters) declare(w[a], null);
+        }
+      }
+      if (js.declarations.includes(w[i]) || w[i] === 'function') {
+        if (identifier.test(w[i + 1])) declare(w[i + 1], null);
+      }
+      if (w[i] === '}' && w[i + 1] === '=' && js.declarations.includes(w[pairs[i] - 1])) {
+        for (const [a, b] of this.parts(pairs[i])) {
+          declare(w[b - 1], w[i + 2] === js.tools && config.shellTools.includes(w[a]) ? w[a] : null);
+        }
+      }
       if (owner && i >= owner.start) {
         if (js.timers.includes(w[i])) owner.timer = true;
         if (w[i] === owner.name && w[i - 1] !== '.' && w[i - 1] !== '?.' &&
@@ -368,6 +395,25 @@ export class ScriptReader {
       if (end > i + 1 && js.declarations.includes(w[i - 2])) {
         const value = this.value([i + 1, end], this.constants);
         if (typeof value === 'string' || Number.isFinite(value)) this.constants.set(name, value);
+      }
+    }
+    // Resolve after collecting declarations so a later function can shadow a global.
+    // Restore bindings on block exit. Empty blocks cost no lookup depth.
+    const undo = [];
+    for (let i = 0; i < w.length; i++) {
+      while (undo.length && undo.at(-1).end <= i) {
+        const { name, previous } = undo.pop();
+        visible[name] = previous;
+      }
+      const bindings = declarations.get(i);
+      if (bindings) {
+        for (const [name, value] of bindings) {
+          undo.push({ end: pairs[i], name, previous: visible[name] });
+          visible[name] = value;
+        }
+      }
+      if (w[i + 1] === '(' && w[i - 1] !== '.' && w[i - 1] !== '?.' && visible[w[i]]) {
+        this.toolCalls.set(i, visible[w[i]]);
       }
     }
     for (const i of parallel) this.parallel(i);
@@ -681,6 +727,7 @@ export class ScriptReader {
   isProbe(i) {
     const w = this.words;
     if (w[i] === '$') return w[i + 1] === tick || w[i + 1] === '(';
+    if (this.toolCalls.has(i)) return true;
     if (w[i] === js.tools) return w[i + 1] === '.';
     return js.probes.includes(w[i]) && w[i + 1] === '(';
   }
@@ -1300,7 +1347,7 @@ export class ScriptReader {
   // `via` reads tools['Bash'](...): the tool name and the index of its paren.
   snippet(i, context, via) {
     const { words: w, pairs } = this;
-    const tool = w[i] === js.tools;
+    const tool = !!via || w[i] === js.tools;
     const name = via ? via.name : w[i + 2];
     if (tool && ((!via && w[i + 1] !== '.') || !config.shellTools.includes(name))) return;
     const open = via ? via.open : tool ? i + 3 : i + 1;
@@ -1544,6 +1591,7 @@ export class ScriptReader {
       else if (word === js.reflect) scope = this.reflect(i, context);
       else if (js.evaluators.includes(word) || js.constructors.includes(word)) this.evaluate(i, context);
       else if (this.bracket(i)) scope = this.computed(i, context);
+      else if (this.toolCalls.has(i)) this.snippet(i, context, { name: this.toolCalls.get(i), open: i + 1 });
       else if (word === '$' || word === js.tools) this.snippet(i, context);
       else if (word === 'await') this.awaiting(i, context);
       else if (word === '(') scope = this.pause(i, context);
