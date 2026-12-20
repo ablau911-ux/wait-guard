@@ -36,7 +36,11 @@ export class HookEvent {
       if (typeof input?.command === 'string') this.text = input.command;
       this.background = config.backgroundValues.includes(input?.run_in_background);
     }
-    if (this.text.length > config.maxSourceChars) this.text = '';
+    if (this.text.length > config.maxSourceChars) {
+      // Unreadable source is refused (OversizedSource). A background run is never read.
+      this.oversize = this.background ? 0 : this.text.length;
+      this.text = '';
+    }
   }
 
   door(rule, input) {
