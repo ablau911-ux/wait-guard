@@ -161,6 +161,26 @@ check('#124 11: Get-Job | Wait-Job', ps('Get-Job | Wait-Job'), 'block', 'Endless
 check('#124 12: Wait-Process -Name notepad -Timeout 600', ps('Wait-Process -Name notepad -Timeout 600'), 'block', 'LongPause');
 check('#124 13: $j = Start-Job { npm test }; Wait-Job $j', ps('$j = Start-Job { npm test }; Wait-Job $j'), 'pass');
 check('#124 14: $j = Start-Job -ScriptBlock { npm test }; Wait-Job $j', ps('$j = Start-Job -ScriptBlock { npm test }; Wait-Job $j'), 'pass');
+
+check('#144 1: Start-Job { Start-Sleep 40 } | Receive-Job -Wait', ps('Start-Job { Start-Sleep 40 } | Receive-Job -Wait'), 'block', 'LongPause');
+check('#144 2: Start-Job { Start-Sleep 2 } | Receive-Job -Wait', ps('Start-Job { Start-Sleep 2 } | Receive-Job -Wait'), 'pass');
+check('#144 3: Start-Job { Start-Sleep 40 } | Wait-Job | Receive-Job', ps('Start-Job { Start-Sleep 40 } | Wait-Job | Receive-Job'), 'block', 'LongPause');
+check('#144 4: Start-Job { Get-ChildItem C:/ -Recurse -ErrorAction SilentlyContinue | Measure-Object } | Receive-Job -Wait', ps('Start-Job { Get-ChildItem C:/ -Recurse -ErrorAction SilentlyContinue | Measure-Object } | Receive-Job -Wait'), 'pass');
+check('#144 5: Start-Job { Start-Sleep 2 } | Wait-Job | Receive-Job', ps('Start-Job { Start-Sleep 2 } | Wait-Job | Receive-Job'), 'pass');
+check('#144 6: Start-Job { Get-ChildItem C:/ -Recurse -ErrorAction SilentlyContinue | Measure-Object } | Wait-Job | Receive-Job', ps('Start-Job { Get-ChildItem C:/ -Recurse -ErrorAction SilentlyContinue | Measure-Object } | Wait-Job | Receive-Job'), 'pass');
+check('#144 7: $j = Start-Job { Get-Date }; Receive-Job -Job $j -Wait', ps('$j = Start-Job { Get-Date }; Receive-Job -Job $j -Wait'), 'pass');
+check('#144 8: $j = Start-Job { Get-Date }; Receive-Job -Job $j', ps('$j = Start-Job { Get-Date }; Receive-Job -Job $j'), 'pass');
+check('#144 9: $j = Start-Job { Start-Sleep 40 }; Receive-Job $j -Wait', ps('$j = Start-Job { Start-Sleep 40 }; Receive-Job $j -Wait'), 'block', 'LongPause');
+check('#144 10: $j = Start-Job { Start-Sleep 2 }; Receive-Job $j -Wait', ps('$j = Start-Job { Start-Sleep 2 }; Receive-Job $j -Wait'), 'pass');
+check('#144 11: $j = Start-Job { npm test }; Receive-Job $j -Wait', ps('$j = Start-Job { npm test }; Receive-Job $j -Wait'), 'pass');
+check('#144 12: Start-Job { npm test } | Wait-Job | Receive-Job', ps('Start-Job { npm test } | Wait-Job | Receive-Job'), 'pass');
+check('#144 13: Start-Job { npm test } | Receive-Job -Wait', ps('Start-Job { npm test } | Receive-Job -Wait'), 'pass');
+check('#144 14: Start-Job { Start-Sleep 600 } | Wait-Job | Receive-Job', ps('Start-Job { Start-Sleep 600 } | Wait-Job | Receive-Job'), 'block', 'LongPause');
+check('#144 15: Start-ThreadJob { npm test } | Wait-Job | Receive-Job', ps('Start-ThreadJob { npm test } | Wait-Job | Receive-Job'), 'pass');
+check('#144 16: Get-Job | Wait-Job', ps('Get-Job | Wait-Job'), 'block', 'EndlessFollow');
+check('#144 17: Start-Job { npm test } | Wait-Job -Timeout 10 | Receive-Job -Wait', ps('Start-Job { npm test } | Wait-Job -Timeout 10 | Receive-Job -Wait'), 'pass');
+check('#144 18: Start-Job { Start-Sleep 40 } | Wait-Job -Timeout 10 | Receive-Job -Wait', ps('Start-Job { Start-Sleep 40 } | Wait-Job -Timeout 10 | Receive-Job -Wait'), 'block', 'LongPause');
+check('#144 19: Start-Job { Start-Sleep 2 } | Wait-Job -Timeout 10 | Receive-Job -Wait', ps('Start-Job { Start-Sleep 2 } | Wait-Job -Timeout 10 | Receive-Job -Wait'), 'pass');
 check('#124 15: $j = Start-Job { npm test }; Receive-Job $j -Wait', ps('$j = Start-Job { npm test }; Receive-Job $j -Wait'), 'pass');
 check('#124 16: Wait-Process -Name notepad -Timeout 10', ps('Wait-Process -Name notepad -Timeout 10'), 'pass');
 check('#124 17: Start-Sleep 10', ps('Start-Sleep 10'), 'pass');
