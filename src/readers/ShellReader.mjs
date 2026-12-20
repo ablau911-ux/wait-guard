@@ -477,7 +477,10 @@ export class ShellReader {
     context = { count: 1, loop: false, ...context, powershell: powershell ?? tool === config.powerShellTool,
       ampersand: !tool || config.backgroundTools.includes(tool) };
     try {
-      if (interpreter) {
+      if (interpreter === 'node') {
+        // Keep the door input available for the shared deadline after parsing.
+        this.items = new ScriptReader().read(source, { processTimers: true });
+      } else if (interpreter) {
         this.inline(source, { ...context, text: source, shell: true }, interpreter);
         this.data = true;
       } else if (argv) {
@@ -508,6 +511,9 @@ export class ShellReader {
     if (!this.items.length && this.data) {
       this.items.push({ type: 'mention', shell: true, text: source, ...context });
     }
+    const field = config.doors[tool]?.deadlineMs;
+    const deadline = field && raw?.tool_input?.[field];
+    if (Number.isFinite(deadline) && deadline > 0 && deadline < waitMs) this.cap(0, deadline, context);
     return this.items;
   }
 

@@ -487,6 +487,18 @@ noNote('no note: an unknown command with the word watch', js('const r = await ' 
 // ---- round 7: doors, other tools that can wait (PLAN-round7.md section 3)
 const door = (tool_name, tool_input, id) => ({ hook_event_name: 'PreToolUse', tool_name, session_id: 's' + (++seq), tool_input, ...(id ? { tool_use_id: id } : {}) });
 const CTX = 'mcp__context-mode__ctx_execute', CTXB = 'mcp__context-mode__ctx_batch', SYSH = 'mcp__synapse__shell', IDE = 'mcp__ide__executeCode', BW = 'mcp__synapse__browser_wait';
+// #136: the tool kills the entire call at timeoutMs.
+const ctxTimer = 'await new Promise(r => setTimeout(r, 60000))';
+check('door ctx_execute: JS 5 s limit', door(CTX, { language: 'javascript', code: ctxTimer, timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: Python 5 s limit', door(CTX, { language: 'python', code: 'import time; time.sleep(60)', timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: JS no limit', door(CTX, { language: 'javascript', code: ctxTimer }), 'block', 'LongPause');
+check('door ctx_execute: JS 120 s limit', door(CTX, { language: 'javascript', code: ctxTimer, timeoutMs: 120000 }), 'block', 'LongPause');
+check('door ctx_execute: 5 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: 25 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 25000 }), 'pass', 'ShortPause');
+check('door ctx_execute: no limit', door(CTX, { language: 'shell', code: 'sleep 60' }), 'block', 'LongPause');
+check('door ctx_execute: 120 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 120000 }), 'block', 'LongPause');
+check('door ctx_execute: invalid limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 'abc' }), 'block', 'LongPause');
+check('Bash: 5 s deadline on 120 s sleep', sh('timeout 5 sleep 120'), 'pass', 'ShortPause');
 check('door ctx_execute: shell sleep 45', door(CTX, { language: 'shell', code: 'sleep 45' }), 'block', 'LongPause');
 check('door ctx_execute: powershell Start-Sleep 60', door(CTX, { language: 'powershell', code: 'Start-Sleep 60' }), 'block', 'LongPause');
 check('door ctx_execute: python time.sleep', door(CTX, { language: 'python', code: 'import time\ntime.sleep(60)' }), 'block', 'LongPause');
