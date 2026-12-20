@@ -12,7 +12,9 @@ The round-6 and round-7 plans are historical design records in the working repos
 
 A local 14-day audit ending 2026-12-18 counted 11,055 command records and 12 commands meeting a deliberately narrow waiting rule (0.109%). It also counted repeated empty tool returns, but those records cannot by themselves establish that each return was unnecessary. The detailed local audit includes rollout identifiers and is not part of this published repository.
 
-## Current checkout, 2026-12-19
+## Checkout of 2026-12-19 (historical)
+
+Current results are in [Verification](VERIFICATION.md); the figures below describe the revision of that date.
 
 - `stations.test.mjs`: 254/254 passed.
 - `wait-guard.test.mjs`: 115/117 passed. One missed loop wait and one wrong block of an oversized invalid sleep argument remain.
