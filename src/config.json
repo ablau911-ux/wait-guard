@@ -114,7 +114,11 @@
     "multiPause": "sleep",
     "deadline": "timeout",
     "noBreak": "/nobreak",
-    "job": "start-job",
+    "job": ["start-job", "start-threadjob"],
+    "receiveJob": "receive-job",
+    "removeVariable": "remove-variable",
+    "jobFlags": ["-job", "-any", "-force"],
+    "receiveWait": "-wait",
     "waitJob": "wait-job",
     "cmd": "cmd",
     "commandFlags": { "cmd": "^//?c$", "powershell": "^-(?:c|command)$", "posix": "^-(?=[a-z]*c)[a-z]+$" },
@@ -192,7 +196,7 @@
       { "tools": ["docker", "podman"], "pattern": "^wait$" },
       { "tools": ["wait-event"] }
     ],
-    "timedWait": { "wait-process": "-timeout" },
+    "timedWait": { "wait-process": "-timeout", "wait-job": "-timeout" },
     "foreverFlags": ["-t", "/t", "-continuous"],
     "wrappers": {
       "!": {},
