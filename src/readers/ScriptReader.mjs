@@ -319,6 +319,7 @@ export class ScriptReader {
     const { words: w, pairs, ends } = this;
     const assigned = new Set();
     this.updated = new Set();
+    this.memberUpdates = new Set();
     const parallel = [];
     const bodies = [];
     this.initializers = new Map();
@@ -369,6 +370,14 @@ export class ScriptReader {
             w[i + 3] === '(' && pairs[i + 3]) parallel.push(i);
       }
       if (w[i] === 'await') this.awaited.add(w[i + 1]);
+      // A const binding can still gain enumerable keys through a member write.
+      if (w[i] === '.' || w[i] === '[') {
+        const after = w[i] === '.' ? i + 2 : pairs[i] + 1;
+        if (w[after] === '(' || /^(?:=|\+\+|--|\+=|-=)$/.test(w[after]) ||
+            w[after + 1] === '=' || w[i - 2] === '++' || w[i - 2] === '--') {
+          this.memberUpdates.add(w[i - 1]);
+        }
+      }
       if (w[i] === '++' || w[i] === '--' || w[i] === '+=' || w[i] === '-=') {
         this.updated.add(w[i - 1]);
         if (w[i] === '++' || w[i] === '--') this.updated.add(w[i + 1]);
@@ -781,6 +790,19 @@ export class ScriptReader {
           if (numbers.every(Number.isFinite) && !numbers.every(Number.isInteger)) {
             times = this.countFloatLoop(first, bound, step, comparison, times);
           }
+        }
+      } else if (w[list] === 'in') {
+        const [literal, end] = this.initializer(list + 1, close);
+        const name = w[list + 1];
+        const stable = literal === list + 1 || (end <= list && w[literal - 3] === 'const' &&
+          !this.updated.has(name) && !this.memberUpdates.has(name));
+        const object = w[literal] === '{';
+        if (stable && (object || w[literal] === '[') && pairs[literal] === end - 1) {
+          const entries = this.parts(literal);
+          if (entries.every(([a, b]) => {
+            if (w[a] === '.' && w[a + 1] === '.' && w[a + 2] === '.') return false;
+            return !object || (w[a] !== '[' && (b === a + 1 || w[a + 1] === ':' || w[a + 1] === '('));
+          })) times = entries.length;
         }
       } else if (w[list] === 'of') {
         const [array, end] = this.initializer(list + 1, close);
