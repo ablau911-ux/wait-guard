@@ -547,6 +547,20 @@ noNote('no note: an unknown command with the word watch', js('const r = await ' 
 // ---- round 7: doors, other tools that can wait (PLAN-round7.md section 3)
 const door = (tool_name, tool_input, id) => ({ hook_event_name: 'PreToolUse', tool_name, session_id: 's' + (++seq), tool_input, ...(id ? { tool_use_id: id } : {}) });
 const CTX = 'mcp__context-mode__ctx_execute', CTXB = 'mcp__context-mode__ctx_batch', SYSH = 'mcp__synapse__shell', IDE = 'mcp__ide__executeCode', BW = 'mcp__synapse__browser_wait';
+// #137
+const pyEvent = code => door(CTX, { language: 'python', code });
+check('Python module alias', pyEvent('import time as t\nt.sleep(60)'), 'block', 'LongPause');
+check('Python direct import', pyEvent('import time; time.sleep(60)'), 'block', 'LongPause');
+check('Python function alias', pyEvent('from time import sleep as zz; zz(60)'), 'block');
+check('Python short alias call', pyEvent('import time as t\nt.sleep(2)'), 'pass', 'ShortPause');
+check('Python alias last', pyEvent('import os, time as t\nt.sleep(60)'), 'block', 'LongPause');
+check('Python alias after a comma with no space', pyEvent('import os,time as t\nt.sleep(60)'), 'block', 'LongPause');
+check('Python inline alias', sh('python -c "import time as t; t.sleep(60)"'), 'block', 'LongPause');
+check('Python inline alias after a comma with no space', sh('python -c "import os,time as t; t.sleep(60)"'), 'block', 'LongPause');
+check('Python clock read', sh('python -c "import time as t; print(t.time())"'), 'pass');
+check('Python alias first', pyEvent('import time as t, os\nt.sleep(60)'), 'block', 'LongPause');
+check('Python asyncio alias', pyEvent('import asyncio as aio; await aio.sleep(60)'), 'block', 'LongPause');
+check('Python quoted import', pyEvent('print("import time as t"); t.sleep(60)'), 'pass');
 // #136: the tool kills the entire call at timeoutMs.
 const ctxTimer = 'await new Promise(r => setTimeout(r, 60000))';
 check('door ctx_execute: JS 5 s limit', door(CTX, { language: 'javascript', code: ctxTimer, timeoutMs: 5000 }), 'pass', 'ShortPause');

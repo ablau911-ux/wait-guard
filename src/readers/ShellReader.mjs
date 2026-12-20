@@ -1204,6 +1204,11 @@ export class ShellReader {
     const ranges = [];
     let lineEnd = -1;
     let deferredIndent = -1;
+    const modules = new Map();
+    let statementStart = true;
+    let importEnd = 0;
+    const fromImport = /[ \t]+(time|asyncio)[ \t]+import\b[ \t]*\(?/y;
+    const importedModule = /[ \t]*([a-z_]\w*(?:\.\w+)*)(?:[ \t]+as[ \t]+([a-z_]\w*))?[ \t]*(,)?/iy;
     const names = new Map();
     if (interpreter === shell.python) {
       for (const [name] of code.matchAll(/[a-z_]\w*/gi)) names.set(name, (names.get(name) ?? 0) + 1);
@@ -1221,6 +1226,7 @@ export class ShellReader {
       const token = match[0];
       if (token.startsWith('#')) continue;
       if (interpreter === shell.python && match.index > lineEnd) {
+        statementStart = true;
         const indent = match.index - code.lastIndexOf('\n', match.index) - 1;
         lineEnd = code.indexOf('\n', match.index);
         if (lineEnd < 0) lineEnd = code.length;
@@ -1240,6 +1246,25 @@ export class ShellReader {
         } else if (/^while\s+.+:/.test(line)) {
           ranges.push({ indent, count: /^while\s+(?:False|0)\s*:/.test(line) ? 0 : NaN });
         }
+      }
+      if (interpreter === shell.python) {
+        // Import names declare bindings. They are not pause calls.
+        if (match.index < importEnd) continue;
+        if (statementStart && deferredIndent < 0 && (token === 'import' || token === 'from')) {
+          fromImport.lastIndex = match.index + token.length;
+          const source = token === 'from' && fromImport.exec(code);
+          if (token === 'import' || source) {
+            importedModule.lastIndex = fromImport.lastIndex;
+            let entry;
+            while ((entry = importedModule.exec(code))) {
+              const [, name, alias, comma] = entry;
+              modules.set(alias ?? name, source ? source[1] + '.' + name : name);
+              importEnd = importedModule.lastIndex;
+              if (!comma) break;
+            }
+          }
+        }
+        statementStart = token === ';';
       }
       if (deferredIndent >= 0) continue;
       const frame = stack.at(-1);
@@ -1265,7 +1290,9 @@ export class ShellReader {
         if (token === ')') stack.pop();
         else if (token === ',' && frame && ++frame.index === frame.target) frame.argument = true;
       }
-      const name = token.toLowerCase();
+      const dot = token.indexOf('.');
+      const module = dot > 0 && modules.get(token.slice(0, dot));
+      const name = (module ? module + token.slice(dot) : modules.get(token) ?? token).toLowerCase();
       pending = Object.hasOwn(shell.inlineCalls, name) ? name : undefined;
     }
   }
