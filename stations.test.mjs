@@ -643,6 +643,47 @@ for (const command of ['jest --watch', 'tsc --watch']) check('UnknownBin: foregr
 check('EndlessFollow: tail -f stays a block', sh('tail -f x'), 'block', 'EndlessFollow');
 for (const command of ['npm install nodemon', 'echo nodemon', 'cat nodemon.json', 'which nodemon']) noNote('no note: the word nodemon as data, ' + command, sh(command));
 
+// Issue #99: bunx, bun x, pnpm dlx/exec and yarn dlx/exec run the binary after them, so that binary is the command read.
+for (const [n, c] of [
+  ['bunx', 'bunx sleep 60'],
+  ['bunx --bun', 'bunx --bun sleep 60'],
+  ['bunx -p with a value', 'bunx -p typescript sleep 60'],
+  ['bun x', 'bun x sleep 60'],
+  ['pnpm dlx', 'pnpm dlx sleep 60'],
+  ['pnpm dlx --package with a value', 'pnpm dlx --package typescript sleep 60'],
+  ['pnpm dlx --package=value', 'pnpm dlx --package=typescript sleep 60'],
+  ['pnpm exec', 'pnpm exec sleep 60'],
+  ['pnpm exec --filter with a value', 'pnpm exec --filter app sleep 60'],
+  ['yarn dlx', 'yarn dlx sleep 60'],
+  ['yarn dlx -p with a value', 'yarn dlx -p typescript sleep 60'],
+  ['yarn exec', 'yarn exec sleep 60'],
+  ['rtk bypass pnpm dlx', 'rtk bypass pnpm dlx sleep 60'],
+]) check('LongPause: behind ' + n, sh(c), 'block', 'LongPause');
+check('ShortPause: a short sleep behind bunx stays allowed', sh('bunx sleep 5'), 'pass', 'ShortPause');
+check('bunx: a watch tool is noted like npx', sh('bunx tsc --watch'), 'note');
+check('pnpm dlx: a watch tool is noted', sh('pnpm dlx tsc --watch'), 'note');
+check('pnpm run watch is still a noted watch tool', sh('pnpm run watch'), 'note');
+noNote('pnpm install is ordinary work', sh('pnpm install'));
+noNote('pnpm run build is ordinary work', sh('pnpm run build'));
+noNote('pnpm dlx of a scaffolding tool is ordinary work', sh('pnpm dlx create-vite app'));
+noNote('bunx of a formatter is ordinary work', sh('bunx prettier --write .'));
+
+// npm exec (alias npm x) and pnpx (alias of pnpm dlx). -c/--call is a shell string and is not read.
+for (const [n, c] of [
+  ['npm exec', 'npm exec sleep 60'],
+  ['npm exec --package=value', 'npm exec --package=x sleep 60'],
+  ['npm exec --package with a value', 'npm exec --package typescript sleep 60'],
+  ['npm exec -w with a value', 'npm exec -w app sleep 60'],
+  ['npm exec after a double dash', 'npm exec -- sleep 60'],
+  ['npm x', 'npm x sleep 60'],
+  ['pnpx', 'pnpx sleep 60'],
+  ['pnpx --package with a value', 'pnpx --package typescript sleep 60'],
+]) check('LongPause: behind ' + n, sh(c), 'block', 'LongPause');
+check('npm run watch is still a noted watch tool', sh('npm run watch'), 'note');
+noNote('npm install is ordinary work', sh('npm install'));
+noNote('npm run build is ordinary work', sh('npm run build'));
+noNote('npm test is ordinary work', sh('npm test'));
+
 // Issue #28: process waits use milliseconds; omitted/-1 means unbounded.
 check('PowerShell unbounded process wait', ps('$p.WaitForExit()'), 'block');
 check('PowerShell long process wait', ps('$worker.WaitForExit(60000)'), 'block');

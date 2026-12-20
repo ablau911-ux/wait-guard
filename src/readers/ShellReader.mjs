@@ -530,6 +530,8 @@ export class ShellReader {
       if (!Object.hasOwn(shell.wrappers, name)) break;
       const wrapper = shell.wrappers[name];
       if (wrapper.subcommands?.includes(words[i])) i++;
+      // A tool such as pnpm is a wrapper only before its run-a-binary subcommand.
+      else if (wrapper.subcommandRequired) break;
       const start = i;
       while (words[i]?.startsWith('-')) {
         const flag = words[i++];
