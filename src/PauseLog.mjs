@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { config, ScriptLog } from './HookEvent.mjs';
 
 // The pauses a caller was allowed to start, one row per call: [PAUSE, start, ms].
-// The rows share the caller's state file with the script rows; ScriptHistory
+// The rows share the caller's day logs with the script rows; ScriptHistory
 // skips them because the second field is a time, not an id.
 // Pauses split over several calls add up while each call starts within
 // chainGapMs of the end of the pause before it (a gap of zero or less chains).
@@ -30,9 +30,15 @@ export class PauseLog {
     ScriptLog.write(this.event, [config.records.pause, this.event.now, ms]);
   }
 
-  // Only the newest rows are read: the file grows with every call.
+  // The day before first, then today, as one stream: a chain of pauses that runs across UTC midnight stays whole
+  // (issue #118). Older day logs are never opened, as in ScriptHistory. The row cap applies to the two days together.
   tail() {
-    const path = this.event.logPath();
+    const rows = [this.event.logPath(1), this.event.logPath(0)].flatMap(path => PauseLog.dayTail(path));
+    return rows.slice(-config.pauseRows);
+  }
+
+  // The rows in the last pauseTailBytes of one day's log: the file grows with every call, so it is never read whole.
+  static dayTail(path) {
     if (!path) return [];
     let fd;
     try {
@@ -47,9 +53,9 @@ export class PauseLog {
         const row = PauseLog.decode(line);
         if (row) rows.push(row);
       }
-      return rows.slice(-config.pauseRows);
+      return rows;
     } catch {
-      // As in round 5, missing or unreadable state is no evidence.
+      // A missing day is normal. As in round 5, missing or unreadable state is no evidence.
       return [];
     } finally {
       if (fd !== undefined) closeSync(fd);

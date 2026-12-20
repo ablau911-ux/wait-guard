@@ -127,6 +127,8 @@ const SS = (tool, command, sid, bg) => Object.assign(S(tool, command, bg), {sess
 // Synapse durable jobs (issue #35): a status read is a Poll of the job it names. Reply shape read from real Synapse sessions.
 const JC = (op, sid, hook, extra, id) => Object.assign({hook_event_name: hook || 'PreToolUse', tool_name: 'mcp__synapse__shell', session_id: sid, tool_use_id: op + sid, tool_input: Object.assign({operation: op, job_id: id || 'j1'}, op === 'start' ? {command: 'sleep', args: ['300']} : {})}, extra);
 const JR = (op, sid, status, id) => JC(op, sid, 'PostToolUse', {tool_response: JSON.stringify({operation: op, [op]: {job: {job_id: id || 'j1', status}}})}, id);
+// Issue #118: the logs are one per UTC day (#38), and a chain of pauses (#83) runs across midnight as it does within a day.
+const MIDNIGHT = Date.parse('2027-01-16T00:00:00Z');
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
@@ -205,6 +207,11 @@ const sequences = [
   ['a denied pause is not filed', [[SS('Bash', 'sleep 60', 'p14'), T0, 'deny'], [SS('Bash', 'sleep 25', 'p14'), T0, 'allow']]],
   ['a pause that ended long ago does not count: 25 s, then 25 s two minutes later', [[R('await sleep(25000)', 'p15', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p15', 'b'), T0 + 145000, 'allow']]],
   ['filed pauses do not change a Poll: the script ended and a Poll reply collected its end, a later Poll is a wait (issue #117)', [[R('await sleep(5000)', 'p16', 'a'), T0, 'allow'], [P('p16'), T0 + 500, 'allow'], [RP('p16', 'a'), T0 + 9000, 'allow'], [PP('p16', {content: SETTLED}), T0 + 9500, 'allow'], [P('p16'), T0 + 15000, 'deny']]],
+  // Issue #118 (2026-12-20): the pauses of the day before count. Every case files its first pause in the last seconds of 2027-01-15 (UTC).
+  ['pause chain across UTC midnight: 20 s that ends at 00:00:00, then 25 s with no gap, is 45 s', [[SS('Bash', 'sleep 20', 'pm1'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm1'), MIDNIGHT, 'deny']]],
+  ['pause chain across UTC midnight: the next call starting exactly 15 s after the pause ended still chains', [[SS('Bash', 'sleep 20', 'pm2'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm2'), MIDNIGHT + 15000, 'deny']]],
+  ['pause chain across UTC midnight: a gap of 20 s breaks the chain', [[SS('Bash', 'sleep 20', 'pm3'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm3'), MIDNIGHT + 20000, 'allow']]],
+  ['pause chain across UTC midnight: three pauses of 10 s, one before midnight and two after it, reach 30 s', [[SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT - 10000, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT + 10000, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [

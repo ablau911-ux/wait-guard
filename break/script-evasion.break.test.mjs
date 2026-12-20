@@ -5,7 +5,9 @@
 // Sections: 1 number forms (real waits)  2 number forms (harmless)  3 aliases and indirect calls  4 delay helpers  5 Promise shapes and sums
 //           6 busy waits  7 loops  8 tokenizer confusion hides a wait  9 tokenizer confusion blocks harmless work  10 harmless forms
 //           11 shell inside scripts  12 odd event shapes  13 size and speed  14 questions for the owner.
-import { pre, call, T0, expect, question, done } from './harness.mjs';
+import { pre, call, T0, expect, question, done, HOOK } from './harness.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const B = String.fromCharCode(96); // backtick
 const D = String.fromCharCode(36) + '{'; // dollar brace
@@ -226,6 +228,12 @@ shape('REPL with an empty script', pre('REPL', { code: '' }, { tool_use_id: 'x4'
 shape('REPL with a huge tool use id', pre('REPL', { code: 'await sleep(60000)' }, { tool_use_id: 'x'.repeat(100000) }), 'deny', 'a long id must not change the decision');
 
 // ===== 13. size and speed: an answer within 2 s for 1 MB, exit 0, nothing on stderr =====
+// The size gate (maxSourceChars, issue #22) denies a longer text before any reader runs, so a speed input must stay under it.
+// It is built from the limit in the config of the hook under test: fit() is the most copies of a unit that fit, and an odd count when asked.
+const SOURCE_LIMIT = JSON.parse(readFileSync(join(dirname(HOOK), 'src', 'config.json'), 'utf8')).maxSourceChars;
+const fit = (unit, odd = false) => { const n = Math.floor(SOURCE_LIMIT / unit.length); return odd && n % 2 === 0 ? n - 1 : n; };
+const timerUnit = 'await new Promise(r => setTimeout(r, 1));\n';
+const templateUnit = 'await $' + B;
 timed('1 MB of open parens', 'hang', 'medium', '('.repeat(1048576), 'allow', 'must answer fast');
 timed('1 MB of for headers', 'hang', 'medium', 'for (;;) {'.repeat(100000), 'allow', 'must answer fast');
 timed('1 MB of while headers', 'hang', 'medium', 'while(a)'.repeat(130000), 'allow', 'must answer fast');
@@ -233,7 +241,7 @@ timed('1 MB of arrows', 'hang', 'medium', 'x => '.repeat(200000), 'allow', 'must
 timed('1 MB of block comment starts', 'hang', 'medium', '/*'.repeat(500000), 'allow', 'must answer fast');
 timed('1 MB of one quote', 'hang', 'medium', '"'.repeat(1048576), 'allow', 'must answer fast');
 timed('1 MB of sleep calls of 1 ms', 'hang', 'medium', 'await sleep(1);\n'.repeat(65000), 'deny', '65000 awaited pauses total 65 seconds; must still answer fast');
-timed('1 MB of promise timers', 'hang', 'medium', 'await new Promise(r => setTimeout(r, 1));\n'.repeat(25000), 'allow', 'must answer fast');
+timed('1 MB of promise timers', 'hang', 'medium', timerUnit.repeat(fit(timerUnit)), 'allow', 'must answer fast');
 timed('1 MB of nested Promise all', 'hang', 'medium', 'await Promise.all(['.repeat(55000), 'allow', 'must answer fast');
 timed('1 MB of awaited shell calls', 'hang', 'medium', ('await ' + sh('echo a') + ';\n').repeat(50000), 'allow', 'must answer fast');
 timed('900 KB shell command in a template', 'hang', 'medium', 'await ' + sh('echo a; '.repeat(110000)), 'allow', 'must answer fast');
@@ -242,7 +250,7 @@ timed('1 MB of setInterval calls', 'hang', 'medium', 'setInterval(f, 1);\n'.repe
 timed('1 MB with a long sleep at the very end', 'hang', 'high', 'x;\n'.repeat(349000) + 'await sleep(60000)', 'deny', 'a big script must still be checked');
 timed('1 MB with a long sleep after big comments', 'hang', 'medium', ('/* ' + 'a'.repeat(1000) + ' */\n').repeat(900) + 'await sleep(60000)', 'deny', 'a big script must still be checked');
 timed('1 MB of do keywords', 'hang', 'low', 'do '.repeat(340000), 'allow', 'must answer fast');
-timed('1 MB of dollar templates unclosed', 'hang', 'low', ('await $' + B).repeat(200000), 'allow', 'must answer fast');
+timed('1 MB of dollar templates unclosed', 'hang', 'low', templateUnit.repeat(fit(templateUnit, true)), 'allow', 'must answer fast');
 
 // ===== 14. questions for the owner: rule gaps, the hook decides one way and the spec is silent =====
 ask('timeout guard with sleep in Promise race', 'await Promise.race([work(), sleep(60000)])', 'Real work raced against a 60 s timer. The work decides the length; the timer is only a guard. Allow (like new Promise with setTimeout in a race) or deny?');

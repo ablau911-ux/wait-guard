@@ -867,6 +867,36 @@ check('interval beside real work in a race is a limit', js('await Promise.race([
       check('log: a fresh start today is seen next to a big old log', poll('d6'), 'pass', 'PollWithRunningScript', T0 + 1000, dir);
     }
   }
+  // Issue #118: the pause sum (#83) reads the day before and today as one stream, and from each log only its last pauseTailBytes.
+  // The 2 MB log of the day before is planted by this test in its own temp dir; the hook only reads it. A pause that is not read is
+  // proved by content: it is the 20 s that would chain with the 25 s call if it were read.
+  {
+    const nap = (sid, command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: sid, tool_input: { command } });
+    const pauseRow = (at, ms) => JSON.stringify(['PAUSE', at, ms]);
+    const tailBytes = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'src', 'config.json'), 'utf8')).pauseTailBytes;
+    const filler = [];
+    for (let bytes = 0, i = 0; bytes < 2 * 1024 * 1024; i++) { const row = JSON.stringify(['START', 'f' + i, T0 - DAY + i]); filler.push(row); bytes += row.length + 1; }
+    const midnight = stamp('2027-01-16', '00:00:00');
+    {
+      const dir = newDir();
+      plain(nap('m1', 'sleep 20'), stamp('2027-01-15', '23:59:40'), dir);
+      check('pause sum: 20 s filed at 23:59:40 and 25 s at 00:00:00 are one chain', nap('m1', 'sleep 25'), 'block', 'LongPause', midnight, dir);
+      const r = plain(nap('m1', 'sleep 25'), midnight, dir);
+      expect('pause sum: the reason of that deny counts both calls', r.status === 0 && String(r.stdout).includes('pauses add up to 45 s across 2 calls'), String(r.stdout).slice(0, 160));
+    }
+    for (const [name, sid, rows, bin, station] of [
+      ['a pause outside the last pauseTailBytes of the day before is not read', 'm2', [pauseRow(stamp('2027-01-15', '23:59:40'), 20000), ...filler], 'pass', 'ShortPause'],
+      ['a pause inside the last pauseTailBytes of a 2 MB day before is read', 'm3', [...filler, pauseRow(stamp('2027-01-15', '23:59:40'), 20000)], 'block', 'LongPause'],
+    ]) {
+      const dir = newDir();
+      const key = keyOf(dir, sid);
+      if (!key) { fail('pause sum: ' + name, 'state file is not <key>.<day>.log: ' + listDir(dir).join()); continue; }
+      const log = '\n' + rows.join('\n');
+      writeFileSync(join(dir, key + '.2027-01-15.log'), log);
+      expect('pause sum: the planted day log of ' + sid + ' is far over the tail that is read', log.length > 8 * tailBytes, log.length + ' bytes, tail ' + tailBytes);
+      check('pause sum: ' + name, nap(sid, 'sleep 25'), bin, station, midnight, dir);
+    }
+  }
 }
 
 // Issue #10: a heartbeat around real awaited work is not a poll. It passes only
