@@ -435,6 +435,22 @@ for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sle
   if (r.status === 0 && decision === want) passed++; else fail('BOM event: ' + command, decision + ', want ' + want);
 }
 
+// ---- LongPause adds up the pauses of one caller across calls (issue 83); a plain call files an allowed pause, --explain never does.
+{
+  const dir = newDir(), caller = 'sum' + (++seq);
+  const nap = (command, session = caller, tool = 'Bash') => ({ hook_event_name: 'PreToolUse', tool_name: tool, session_id: session, tool_input: { command } });
+  check('LongPause sum: a first pause of 25 s is short', nap('sleep 25'), 'pass', 'ShortPause', T0, dir);
+  check('LongPause sum: --explain files nothing, the same pause is still short', nap('sleep 25'), 'pass', 'ShortPause', T0, dir);
+  const first = plain(nap('sleep 25'), T0, dir);
+  if (first.status !== 0 || first.stdout) fail('LongPause sum: the first pause of 25 s is allowed', String(first.stdout).slice(0, 160)); else passed++;
+  check('LongPause sum: a second pause of 25 s of the same caller reaches the limit', nap('sleep 25'), 'block', 'LongPause', T0 + 1000, dir);
+  check('LongPause sum: PowerShell adds to the same caller', nap('Start-Sleep 10', caller, 'PowerShell'), 'block', 'LongPause', T0 + 1000, dir);
+  check('LongPause sum: 4 s more is 29 s, still short', nap('sleep 4'), 'pass', 'ShortPause', T0 + 1000, dir);
+  check('LongPause sum: 5 s more is 30 s, the limit', nap('sleep 5'), 'block', 'LongPause', T0 + 1000, dir);
+  check('LongPause sum: another caller starts from zero', nap('sleep 25', caller + 'x'), 'pass', 'ShortPause', T0 + 1000, dir);
+  check('LongPause sum: a pause that starts 16 s after the first one ended is a new chain', nap('sleep 25'), 'pass', 'ShortPause', T0 + 25000 + 16000, dir);
+}
+
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));

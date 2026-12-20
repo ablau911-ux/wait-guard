@@ -109,11 +109,15 @@ export class ScriptLog {
     if (!phase) return;
     const kind = collected ? config.records['poll-end'] :
       config.records[trackedTool ? 'tool-' + phase : phase === 'start' ? 'script' : 'script-end'];
+    if (!event.logPath()) return;
+    ScriptLog.write(event, [kind, JsonId.encode(event.raw.tool_use_id), event.now]);
+  }
+
+  // One append with a leading separator survives a torn previous record.
+  static write(event, record) {
     const path = event.logPath();
     if (!path) return;
-    const record = [kind, JsonId.encode(event.raw.tool_use_id), event.now];
     mkdirSync(event.dir, { recursive: true });
-    // One append with a leading separator survives a torn previous record.
     appendFileSync(path, Buffer.from('\n' + JSON.stringify(record)));
   }
 

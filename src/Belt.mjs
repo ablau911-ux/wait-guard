@@ -49,6 +49,7 @@ export class Belt {
   sort(event, signs) {
     const facts = this.read(event);
     const total = longPause.total(facts);
+    const earlier = longPause.earlier(event, total);
 
     const result = { kind: event.kind, signs, bin: 'pass', items: [] };
     if (!event.explain && facts.length && facts.every(item => item.background)) result.background = true;
@@ -57,7 +58,7 @@ export class Belt {
       const stations = event.kind === 'poll' ? poll : item.shell ? shell : script;
       let answer;
       for (const station of stations) {
-        const vote = station.check(item, total);
+        const vote = station.check(item, total, earlier);
         if (!vote) continue;
         answer = { station: station.constructor.name, bin: vote === 'pass' ? 'pass' : 'block', text: item.text };
         if (answer.bin === 'block' && !event.explain) answer.reason = vote;
@@ -70,6 +71,8 @@ export class Belt {
       } else if (answer.bin === 'note' && result.bin === 'pass') result.bin = 'note';
     }
     unknown.flush(event);
+    // wait-guard.mjs files an allowed pause, so the next call adds it up.
+    if (total > 0 && result.bin !== 'block' && !event.explain) result.pause = total;
     return result;
   }
 }
