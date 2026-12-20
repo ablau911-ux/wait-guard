@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const hook = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs'));
 const base = 1700000000000;
-const max = 7200000;
+const max = 900000; // scriptMaxMs: 15 min, issue #34 (2026-12-20): was 7200000 (2 h).
 const day = 86400000;
 // Offset from base (2023-11-14T22:13:20Z) to the next UTC midnight. Each caller has one log per UTC day.
 const midnight = Date.UTC(2023, 10, 15) - base;
@@ -60,7 +60,7 @@ const cases = [
   ['two dispatched scripts settle one at a time', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7)'), 200, 'allow'], [source('REPL', 'a2'), 1000, 'allow'], [receipt('a2', '(dispatched #8)'), 1200, 'allow'], [pollResult('first', settled(7)), 20000, 'allow'], [poll(), 30000, 'allow'], [pollResult('second', settled(8)), 40000, 'allow'], [poll(), 50000, 'deny']]],
   ['two settles in one Poll result end both scripts', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7)'), 200, 'allow'], [source('REPL', 'a2'), 1000, 'allow'], [receipt('a2', '(dispatched #8)'), 1200, 'allow'], [pollResult('both', settled(7) + '\n' + running + '\n' + settled(8)), 20000, 'allow'], [poll(), 30000, 'deny']]],
   ['settle with attributes in another order ends the script', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7)'), 200, 'allow'], [pollResult('settle', '<event status="settled" ms="1400" eval="7" kind="repl-eval" at="2026-12-19T22:00:02.000Z" nonce="n"></event>'), 20000, 'allow'], [poll(), 30000, 'deny']]],
-  ['dispatched script that never settles is forgotten after the age limit', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7)'), 200, 'allow'], [pollResult('status', running), 1100, 'allow'], [poll(), max - 1000, 'allow'], [poll(), max + 1000, 'deny']]],
+  ['dispatched script that never settles is forgotten after the age limit, 15 minutes since issue #34 (was 2 hours)', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7)'), 200, 'allow'], [pollResult('status', running), 1100, 'allow'], [poll(), max - 1000, 'allow'], [poll(), max + 1000, 'deny']]],
   ['real result of a synchronous script is an end', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', { result: 'ok' }), 1000, 'allow'], [poll(), 4001, 'deny'], [pollResult('collect', 'done'), 5000, 'allow'], [poll(), 10000, 'deny']]],
   ['receipt text inside a real result is not a dispatch', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', { result: 'saw (dispatched #7) earlier' }), 1000, 'allow'], [pollResult('collect', 'done'), 5000, 'allow'], [poll(), 10000, 'deny']]],
   ['receipt followed by more text is a real result, not a dispatch (anchored at both ends)', [[source('REPL', 'a1'), 0, 'allow'], [receipt('a1', '(dispatched #7) and then the real output'), 1000, 'allow'], [poll(), 10000, 'deny']]],
@@ -73,7 +73,7 @@ const cases = [
   ['unmatched completion', [[source('mcp__gitea__get_issue', 'a', 'PostToolUse'), 0, 'allow'], [poll(), 100, 'deny']]],
   ['duplicate completion', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [source('mcp__gitea__get_issue', 'a', 'PostToolUse'), 100, 'allow'], [source('mcp__gitea__get_issue', 'a', 'PostToolUse'), 5000, 'allow'], [poll(), 5100, 'deny']]],
   ['one of two calls still running', [[source('mcp__serena__find_symbol', 'a'), 0, 'allow'], [source('mcp__gitea__get_issue', 'b'), 100, 'allow'], [source('mcp__serena__find_symbol', 'a', 'PostToolUse'), 5000, 'allow'], [poll(), 6000, 'allow']]],
-  ['stale running call', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [poll(), max + 1, 'deny']]],
+  ['stale running call is forgotten after 15 minutes since issue #34 (was 2 hours)', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [poll(), max + 1, 'deny']]],
   ['other agent', [[source('mcp__serena__find_symbol', 'a', 'PreToolUse', { agent_id: 'one' }), 0, 'allow'], [poll({ agent_id: 'two' }), 100, 'deny']]],
   ['other transcript', [[source('mcp__serena__find_symbol', 'a', 'PreToolUse', { transcript_path: 'one' }), 0, 'allow'], [poll({ transcript_path: 'two' }), 100, 'deny']]],
   ['lookalike tool', [[source('mcp__serena_fake__find_symbol', 'a'), 0, 'allow'], [poll(), 100, 'deny']]],

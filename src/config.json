@@ -16,7 +16,7 @@
   "waitMs": 30000,
   "intervalMs": 5000,
   "heartbeatCalls": ["console.log", "console.info", "console.error", "log", "self.log", "process.stdout.write", "process.stderr.write", "Date.now", "performance.now", "Math.round", "Math.floor", "String", "toFixed", "padStart"],
-  "scriptMaxMs": 7200000,
+  "scriptMaxMs": 900000,
   "pairMs": 3000,
   "chainGapMs": 15000,
   "pauseTailBytes": 16384,
