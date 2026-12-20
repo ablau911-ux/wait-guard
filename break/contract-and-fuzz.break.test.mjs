@@ -485,7 +485,9 @@ win('script shell template running powershell Start-Sleep', repl('await ' + DOL 
 const H = [
   ['brace range for loop with a one second sleep', bash('for i in {1..30}; do sleep 1; done'), 'deny', 'silent_lie', 'high', 'Any wait inside a loop is denied; a brace range is the most common bash counting loop, but the brace is read as a PowerShell body and closes the loop early'],
   ['brace range loop that polls a server', bash('for i in {1..60}; do curl -s http://localhost:3000/health && break; sleep 1; done'), 'deny', 'silent_lie', 'high', 'The classic wait for a server idiom: a loop with a sleep'],
-  ['brace range loop over several lines', bash('for i in {1..10}; do\n  if curl -sf http://localhost:8080/health; then break; fi\n  sleep 2\ndone'), 'deny', 'silent_lie', 'high', 'Same loop written on several lines'],
+  // #13: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+  ['brace range loop over several lines', bash('for i in {1..10}; do\n  if curl -sf http://localhost:8080/health; then break; fi\n  sleep 2\ndone'), 'allow', 'silent_lie', 'high', '20 s total'],
+  ['long total: brace range loop over several lines', bash('for i in {1..10}; do\n  if curl -sf http://localhost:8080/health; then break; fi\n  sleep 3\ndone'), 'deny', 'silent_lie', 'high', '30 s total'],
   ['until loop with a braced variable in the condition', bash('until curl -s ' + DOL + '{URL}; do sleep 2; done'), 'deny', 'silent_lie', 'high', 'A polling loop; the braces of the variable are read as the loop body'],
   ['while loop with a braced variable in the condition', bash('while [ ' + DOL + '{n} -lt 5 ]; do sleep 1; done'), 'deny', 'silent_lie', 'high', 'A polling loop; the braces of the variable are read as the loop body'],
   ['while not test with a braced variable', bash('while ! test -f ' + DOL + '{LOCK}; do sleep 1; done'), 'deny', 'silent_lie', 'high', 'A polling loop; the braces of the variable are read as the loop body'],

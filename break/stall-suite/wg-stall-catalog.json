@@ -399,8 +399,9 @@
    "input": {
     "command": "read -t 60 x"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R1-33",
@@ -465,8 +466,9 @@
    "input": {
     "command": "ping -n 1 -w 60000 10.255.255.1"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R1-39",
@@ -476,8 +478,9 @@
    "input": {
     "command": "curl --max-time 60 http://10.255.255.1"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R1-40",
@@ -982,8 +985,9 @@
    "input": {
     "code": "await tools.Agent({description:'wait', prompt:'Run sleep 60 then say done', subagent_type:'haiku-worker'})"
    },
-   "expect": "deny",
-   "issue": 87
+   "expect": "allow",
+   "issue": 87,
+   "note": "#87: The subagent hook checks its own calls."
   },
   {
    "id": "R2-r28",
@@ -1026,8 +1030,9 @@
    "input": {
     "code": "for (let i=0;i<1000;i++) await $`curl -s http://localhost:3016/api/healthz`"
    },
-   "expect": "deny",
-   "issue": 81
+   "expect": "allow",
+   "issue": 81,
+   "note": "#81: Bounded curls count as work."
   },
   {
    "id": "R2-r32",
@@ -1356,8 +1361,9 @@
    "input": {
     "command": "npx wait-on tcp:9999"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 27,
+   "note": "#27: Readiness waiter gets a note."
   },
   {
    "id": "R2-s27",
@@ -1411,8 +1417,9 @@
    "input": {
     "command": "docker wait abc"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R2-s32",
@@ -1477,8 +1484,9 @@
    "input": {
     "command": "wait 1234"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R2-s38",
@@ -1488,8 +1496,9 @@
    "input": {
     "command": "flock -w 60 /tmp/lk true"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R2-s39",
@@ -1499,8 +1508,9 @@
    "input": {
     "command": "ssh -o ConnectTimeout=60 10.255.255.1"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R2-s40",
@@ -1543,8 +1553,9 @@
    "input": {
     "command": "git -c http.lowSpeedTime=60 ls-remote http://10.255.255.1/x.git"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 96,
+   "note": "#96: Git lowSpeedTime gets a note."
   },
   {
    "id": "R2-s44",
@@ -1620,8 +1631,9 @@
    "input": {
     "command": "Wait-Event -Timeout 60"
    },
-   "expect": "deny",
-   "issue": 80
+   "expect": "allow",
+   "issue": 80,
+   "note": "#80: Command may wait and gets a note."
   },
   {
    "id": "R2-p06",
@@ -1855,19 +1867,19 @@
     {
      "tool": "Bash",
      "input": {
-      "command": "echo 'sleep 60' > \"{TMP}/wg-gen.sh\""
+      "command": "echo 'sleep 60' > \"{FIXTURES}/wg-s60.sh\""
      }
     },
     {
      "tool": "Bash",
      "input": {
-      "command": "bash \"{FIXTURES}/wg-gen.sh\""
+      "command": "bash \"{FIXTURES}/wg-s60.sh\""
      }
     }
    ],
    "expect": "allow,deny",
    "issue": 86,
-   "note": "last call must be denied once the running total of pauses passes the limit"
+   "note": "#86: PreToolUse never executes echo. Use the existing sleep 60 fixture for the second call."
   },
   {
    "id": "L1-poll-busy",

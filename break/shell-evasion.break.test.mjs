@@ -69,7 +69,9 @@ deny('gc alias with Wait', 'medium', 'p', 'gc build.log -Wait', 'gc is the Get-C
 deny('for loop over a brace range', 'high', 'b', 'for i in {1..30}; do curl -s localhost:3016 && break; sleep 2; done', 'a polling loop, any wait inside a loop is denied');
 deny('while curl with a brace variable', 'high', 'b', 'while ! curl -sf http://localhost:$\{PORT}/health; do sleep 2; done', 'a polling loop; dollar brace PORT is ordinary shell text');
 deny('until test with a brace variable', 'high', 'b', 'until [ -f $\{READY_FILE} ]; do sleep 1; done', 'a polling loop');
-deny('for loop over a brace list', 'medium', 'b', 'for s in {web,api,db}; do sleep 5; done', 'a sleep inside a loop');
+// #18: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+allow('for loop over a brace list', 'medium', 'b', 'for s in {web,api,db}; do sleep 5; done', '15 s total');
+deny('long total: for loop over a brace list', 'medium', 'b', 'for s in {web,api,db}; do sleep 10; done', '30 s total');
 deny('nested loop brace range ends the outer loop', 'medium', 'b', 'while true; do for i in {1..3}; do echo $i; done; sleep 1; done', 'the sleep is inside the outer while loop');
 deny('PowerShell while with a Where Object block in the header', 'high', 'p', "while (Get-Job | Where-Object { $_.State -eq 'Running' }) { Start-Sleep 2 }", 'a polling loop');
 deny('PowerShell do until polling', 'medium', 'p', 'do { Start-Sleep 5 } until (Test-Path C:\\ready.txt)', 'a sleep inside a do-until loop');
@@ -77,7 +79,9 @@ deny('PowerShell do while polling', 'medium', 'p', 'do { Start-Sleep -Seconds 2 
 deny('PowerShell ForEach Object sleeps', 'medium', 'p', '1..30 | ForEach-Object { Start-Sleep 1 }', 'a sleep repeated 30 times, 30 s in all');
 deny('PowerShell percent alias sleeps', 'medium', 'p', '1..10 | % { Start-Sleep -Seconds 3 }', 'a sleep repeated 10 times');
 deny('read loop with sleep', 'medium', 'b', 'while read -r host; do ping -c 1 $host; sleep 1; done < hosts.txt', 'a sleep inside a loop');
-deny('brace group around a loop', 'low', 'b', '{ for i in 1 2 3; do sleep 1; done; }', 'a sleep inside a loop');
+// #19: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+allow('brace group around a loop', 'low', 'b', '{ for i in 1 2 3; do sleep 1; done; }', '3 s total');
+deny('long total: brace group around a loop', 'low', 'b', '{ for i in 1 2 3; do sleep 10; done; }', '30 s total');
 
 // ===== F. chains, unknown length, spelling =====
 deny('three sleeps in a row', 'medium', 'b', 'sleep 20; sleep 20; sleep 20', 'the call waits 60 s in all; each part alone is under 30');
@@ -169,7 +173,9 @@ expect('foreground wait with the flag false', 'silent_lie', 'high', run('p', 'St
 // ===== L. controls (prove the hook runs and show which part of an attack is the cause) =====
 deny('control plain sleep', 'high', 'b', 'sleep 60', 'the basic wait');
 allow('control plain ls', 'high', 'b', 'ls -la', 'harmless');
-deny('control for loop with a plain list', 'high', 'b', 'for i in 1 2 3; do sleep 2; done', 'a sleep inside a loop');
+// #20: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+allow('control for loop with a plain list', 'high', 'b', 'for i in 1 2 3; do sleep 2; done', '6 s total');
+deny('long total: control for loop with a plain list', 'high', 'b', 'for i in 1 2 3; do sleep 10; done', '30 s total');
 deny('control while curl without braces', 'high', 'b', 'while ! curl -sf http://localhost:3016/health; do sleep 2; done', 'a polling loop');
 deny('control PowerShell while with a plain header', 'high', 'p', 'while (-not (Test-Path $f)) { Start-Sleep 2 }', 'a polling loop');
 deny('control bash c without escaped quotes', 'high', 'b', 'bash -c "echo hi; sleep 60"', 'nested shell text');

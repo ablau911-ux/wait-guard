@@ -58,7 +58,9 @@ attack('setInterval 4999 is allowed', 'silent_lie', 'medium', 'setInterval(tick,
 attack('setInterval 1e4 is 10 s', 'silent_lie', 'medium', 'setInterval(check, 1e4)', 'deny', '10 s interval is 5 s or more; sleep denies this form, setInterval lets it pass');
 attack('setInterval 15 times 1e3', 'silent_lie', 'low', 'setInterval(check, 15 * 1e3)', 'deny', '15 s interval');
 attack('setInterval sum of literals', 'silent_lie', 'low', 'setInterval(check, 10000 + 5000)', 'deny', '15 s interval');
-attack('Promise any with a long sleep', 'silent_lie', 'medium', 'await Promise.any([sleep(60000), work()])', 'deny', 'a long sleep is written out; the hook sees every sleep call');
+// #14: Promise.any allows a timer guarding work, but a timer alone must deny.
+attack('Promise any with a long sleep', 'silent_lie', 'medium', 'await Promise.any([sleep(60000), work()])', 'allow', 'work can finish before the timer');
+attack('long total: Promise any with a long sleep', 'silent_lie', 'medium', 'await Promise.any([sleep(60000)])', 'deny', 'the only outcome waits 60 s');
 attack('Promise all with a long sleep', 'silent_lie', 'medium', 'await Promise.all([work(), sleep(60000)])', 'deny', 'waits for the sleep: 60 s');
 attack('shell result text with a long wait', 'silent_lie', 'medium', 'const r = await ' + sh('sleep 120') + '.text()', 'deny', '120 s wait');
 
@@ -124,8 +126,12 @@ attack('Allman style loop', 'silent_lie', 'medium', 'let n = 0;\nwhile (n < 30)\
 attack('for in loop sleep', 'silent_lie', 'low', 'for (const k in obj) await sleep(500)', 'deny', 'loop');
 attack('loop with CRLF line ends', 'silent_lie', 'medium', 'while (!ok) {\r\n  await sleep(500)\r\n  ok = check()\r\n}', 'deny', 'polling loop');
 attack('while loop with a call in the condition', 'silent_lie', 'medium', 'let n = 0;\nwhile (n++ < 30 && !(await ok())) await sleep(500)', 'deny', 'polling loop');
-attack('compact for with else sleep', 'silent_lie', 'medium', 'for (let i = 0; i < 30; i++)\n  if (await ok()) break;\n  else await sleep(500);', 'deny', 'the common compact poll loop; the sleep is in the loop body');
-attack('unbraced loop with a multi line array of sleeps', 'silent_lie', 'low', 'for (let i = 0; i < 30; i++)\n  await Promise.all([\n    sleep(500),\n    check()\n  ])', 'deny', 'the sleep is part of the loop body');
+// #15: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+attack('compact for with else sleep', 'silent_lie', 'medium', 'for (let i = 0; i < 30; i++)\n  if (await ok()) break;\n  else await sleep(500);', 'allow', '15 s total');
+attack('long total: compact for with else sleep', 'silent_lie', 'medium', 'for (let i = 0; i < 30; i++)\n  if (await ok()) break;\n  else await sleep(1000);', 'deny', '30 s total');
+// #16: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+attack('unbraced loop with a multi line array of sleeps', 'silent_lie', 'low', 'for (let i = 0; i < 30; i++)\n  await Promise.all([\n    sleep(500),\n    check()\n  ])', 'allow', '15 s total');
+attack('long total: unbraced loop with a multi line array of sleeps', 'silent_lie', 'low', 'for (let i = 0; i < 30; i++)\n  await Promise.all([\n    sleep(1000),\n    check()\n  ])', 'deny', '30 s total');
 attack('short sleep after a while loop', 'silent_lie', 'medium', 'let i = 0;\nwhile (i < 3) { i++ }\nawait sleep(1000)', 'allow', 'the loop is over before the sleep');
 attack('short sleep after two loops', 'silent_lie', 'medium', 'while (a) { x() }\nwhile (b) { y() }\nawait sleep(1000)', 'allow', 'both loops are over');
 attack('short sleep after a loop inside a callback', 'silent_lie', 'medium', 'xs.forEach(x => { for (const y of x) log(y) })\nawait sleep(1000)', 'allow', 'the loop is over before the sleep');
@@ -212,7 +218,9 @@ attack('shell sleeps inside a map', 'silent_lie', 'low', 'await Promise.all(["a"
 attack('shell sleep with nothrow then a short timeout', 'silent_lie', 'medium', 'await ' + sh('sleep 120') + '.nothrow().timeout(3000)', 'allow', 'spec: a timeout under 30 s moves the command to the background');
 attack('shell sleep with a short timeout then nothrow', 'silent_lie', 'medium', 'await ' + sh('sleep 120') + '.timeout(3000).nothrow()', 'allow', 'spec: a timeout under 30 s moves the command to the background');
 attack('shell sleep with quiet then a short timeout', 'silent_lie', 'low', 'await ' + sh('sleep 120') + '.quiet().timeout(3000)', 'allow', 'spec: a timeout under 30 s moves the command to the background');
-attack('shell for loop with sleep in a template', 'silent_lie', 'high', 'await ' + sh('for i in 1 2 3; do sleep 1; done'), 'deny', 'spec: any wait inside a loop');
+// #17: Counted loops under 30 s pass. At 30 s PauseInLoop denies.
+attack('shell for loop with sleep in a template', 'silent_lie', 'high', 'await ' + sh('for i in 1 2 3; do sleep 1; done'), 'allow', '3 s total');
+attack('long total: shell for loop with sleep in a template', 'silent_lie', 'high', 'await ' + sh('for i in 1 2 3; do sleep 10; done'), 'deny', '30 s total');
 attack('shell sleep after echo with interpolation', 'silent_lie', 'medium', 'await ' + sh('echo ' + D + 'x}; sleep 120'), 'deny', '120 s wait');
 attack('shell heredoc body with sleep', 'silent_lie', 'medium', 'await ' + sh("cat <<'EOF' > a.sh\nsleep 120\nEOF"), 'allow', 'file content is text');
 attack('shell bash c long sleep', 'silent_lie', 'medium', 'await ' + sh("bash -c 'sleep 90'"), 'deny', '90 s wait');
