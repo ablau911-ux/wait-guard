@@ -172,6 +172,12 @@ const RSI = (name, sec, sid, id, tail = '.nothrow()') => R('const ' + name + ' =
 const BSI = (sec, sid, tool = 'Bash') => SS(tool, 'git -C C:/Users/Adam/wait-guard rev-parse --short gitea/main; sleep ' + sec, sid);
 // A shell tool called by name from a REPL script, with an interpolated command; the step gets the resolved text.
 const RTI = (tool, command, sid, id) => R('await tools.' + tool + '({command: ' + B + command + B + '});', sid, id);
+// Issue #164 round 3 (2026-12-20 15:55 IST, live check of r20): a consumed shell step stored 0 ms and lost the real time of its pause. A reply with
+// three REPL calls checks the three REPL steps at its start but runs the shell steps one after another. The clock below is the real log of that check.
+const LIVE3 = sid => [[RSI('r1', 9, sid, 'a'), T0, 'allow'], [BSI(9, sid), T0 + 184, 'allow'], [RSI('r2', 9, sid, 'b'), T0 + 1021, 'allow'], [RSI('r3', 9, sid, 'c'), T0 + 2095, 'allow'], [BSI(9, sid), T0 + 10502, 'allow'], [BSI(9, sid), T0 + 20801, 'allow']];
+const LIVE3_END = T0 + 20801 + 9000; // the last shell pause ends 9 s after it starts
+// n REPL steps with an announced pause of sec s, each followed at once by its shell step; the next one starts step ms after the previous one started.
+const PAIRS = (sec, n, step, sid) => Array.from({length: n}, (_, k) => [[RSI('p' + k, sec, sid, 'p' + k), T0 + k * step, 'allow'], [BSI(sec, sid), T0 + k * step, 'allow']]).flat();
 const sequences = [
   ['#105 five seconds still chains', [[SS('Bash', 'sleep 25', '105a'), T0, 'allow'], [SS('Bash', 'sleep 25', '105a'), T0 + 30000, 'deny']]],
   ['#105 prompt starts a fresh chain', [[SS('Bash', 'sleep 25', '105b'), T0, 'allow'], [prompt('105b'), T0 + 25000, 'allow'], [SS('Bash', 'sleep 25', '105b'), T0 + 30000, 'allow']]],
@@ -284,6 +290,19 @@ const sequences = [
   ['#164 r2 a Bash step of another length is not the announced step: REPL 9 s, Bash sleep 12 counts in full (21 s), a second one is denied (33 s)', [[RSI('r1', 9, 'i15', 'a'), T0, 'allow'], [BSI(12, 'i15'), T0, 'allow'], [BSI(12, 'i15'), T0, 'deny']]],
   ['#164 r2 a Bash step with no REPL before it counts in full: two of 20 s are 40 s', [[BSI(20, 'i16'), T0, 'allow'], [BSI(20, 'i16'), T0, 'deny']]],
   ['#164 r2 the announced step of another caller is not used: REPL 25 s in one session, a Bash sleep 25 in another and one more in the first', [[RSI('r1', 25, 'i17', 'a'), T0, 'allow'], [BSI(25, 'i17b'), T0, 'allow'], [BSI(25, 'i17b'), T0, 'deny']]],
+  // Issue #164 round 3 (2026-12-20): consumed shell steps keep the real end of their pause, so the chain does not break while the pauses still run back to back.
+  ['#164 r3 live clock: 3 REPL steps checked in one reply, shell steps one after another, a 4th REPL step 8.9 s after the last pause ended: denied (36 s)', [...LIVE3('k1'), [RSI('r4', 9, 'k1', 'd'), T0 + 38837, 'deny']]],
+  ['#164 r3 live clock: the 4th call is a direct unannounced sleep 9: denied (36 s)', [...LIVE3('k2'), [SS('Bash', 'sleep 9', 'k2'), T0 + 38837, 'deny']]],
+  ['#164 r3 live clock: the 4th call starts exactly 15 s after the last pause ended: still chained, denied', [...LIVE3('k3'), [RSI('r4', 9, 'k3', 'd'), LIVE3_END + 15000, 'deny']]],
+  ['#164 r3 live clock: the 4th call starts 15.001 s after the last pause ended: a new chain, allowed', [...LIVE3('k4'), [RSI('r4', 9, 'k4', 'd'), LIVE3_END + 15001, 'allow']]],
+  ['#164 r3 realistic clock, next REPL step 11 s after the previous started: 3 x 9 s all allowed (27 s)', PAIRS(9, 3, 11000, 'k5')],
+  ['#164 r3 realistic clock, next REPL step 11 s after the previous started: the fourth 9 s REPL step is denied (36 s)', [...PAIRS(9, 3, 11000, 'k6'), [RSI('r4', 9, 'k6', 'd'), T0 + 33000, 'deny']]],
+  ['#164 r3 realistic clock, next REPL step 17 s after the previous started: the fourth 9 s REPL step is denied (36 s)', [...PAIRS(9, 3, 17000, 'k7'), [RSI('r4', 9, 'k7', 'd'), T0 + 51000, 'deny']]],
+  ['#164 r3 realistic clock: 2 x 25 s, the second REPL step 27 s after the first started: denied (50 s)', [...PAIRS(25, 1, 0, 'k8'), [RSI('r2', 25, 'k8', 'b'), T0 + 27000, 'deny']]],
+  ['#164 r3 realistic clock: 2 x 25 s, the second REPL step 33 s after the first started: denied (50 s)', [...PAIRS(25, 1, 0, 'k9'), [RSI('r2', 25, 'k9', 'b'), T0 + 33000, 'deny']]],
+  ['#164 r3 realistic clock: 9 s x 3 then a direct unannounced sleep 9: denied (36 s)', [...PAIRS(9, 3, 11000, 'k10'), [SS('Bash', 'sleep 9', 'k10'), T0 + 33000, 'deny']]],
+  ['#164 r3 realistic clock: 20 s, then a REPL step 16 s after its pause ended: a new chain, allowed', [...PAIRS(20, 1, 0, 'k11'), [RSI('r2', 20, 'k11', 'b'), T0 + 36000, 'allow']]],
+  ['#164 r3 realistic clock: 20 s, then a REPL step 15 s after its pause ended: still chained, denied (40 s)', [...PAIRS(20, 1, 0, 'k12'), [RSI('r2', 20, 'k12', 'b'), T0 + 35000, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [
