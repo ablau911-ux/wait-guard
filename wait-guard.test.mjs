@@ -10,7 +10,7 @@ const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
 const DIR = mkdtempSync(join(tmpdir(), 'wait-guard-test-'));
 const B = String.fromCharCode(96);
 const T0 = 1700000000000;
-const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow'; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr}; };
+const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow', reason = ''; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; reason = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecisionReason) || ''; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr, reason}; };
 const R = (code, sid, id) => Object.assign({hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 't', tool_input: {code}}, id ? {tool_use_id: id} : {});
 // The end of a script: PostToolUse REPL (also for a script that throws), same tool_use_id as its PreToolUse. Measured live 2026-12-18 12:53.
 const RP = (sid, id, ev) => Object.assign({hook_event_name: ev || 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_input: {code: 'log(1)'}, tool_response: {code: 'log(1)', result: 'ok', stdout: '', stderr: ''}}, id ? {tool_use_id: id} : {});
@@ -123,6 +123,7 @@ const cases = [
 ];
 
 const A = (o, agent_id) => Object.assign(o, {agent_id});
+const SS = (tool, command, sid, bg) => Object.assign(S(tool, command, bg), {session_id: sid});
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
@@ -169,6 +170,23 @@ const sequences = [
   ['a stale MCP start cannot hold Poll open beyond 2 hours', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
   ['an MCP call without a session ID cannot open Poll', [[M('mcp__serena__find_symbol', '', 'a'), T0, 'allow'], [P('edge8'), T0 + 100, 'deny']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
+  // Issue 83 (2026-12-19): pauses split over several calls of one caller add up while the calls follow each other (15 s at most between one pause's end and the next call).
+  ['3 REPL sleep(25000) calls back to back: the second already reaches 30 s', [[R('await sleep(25000)', 'p1', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p1', 'b'), T0, 'deny'], [R('await sleep(25000)', 'p1', 'c'), T0, 'deny']]],
+  ['3 Bash sleep 25 calls back to back: the second already reaches 30 s', [[SS('Bash', 'sleep 25', 'p2'), T0, 'allow'], [SS('Bash', 'sleep 25', 'p2'), T0, 'deny'], [SS('Bash', 'sleep 25', 'p2'), T0, 'deny']]],
+  ['sleep 25 / git status / sleep 25 / git status / sleep 25: every later sleep is denied (calls spaced like real ones)', [[SS('Bash', 'sleep 25', 'p3'), T0, 'allow'], [SS('Bash', 'git status', 'p3'), T0 + 26000, 'allow'], [SS('Bash', 'sleep 25', 'p3'), T0 + 27000, 'deny'], [SS('Bash', 'git status', 'p3'), T0 + 28000, 'allow'], [SS('Bash', 'sleep 25', 'p3'), T0 + 29000, 'deny']]],
+  ['5 sleeps of 10 s across REPL, Bash and PowerShell back to back: the third reaches 30 s', [[R('await sleep(10000)', 'p4', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p4'), T0, 'allow'], [SS('PowerShell', 'Start-Sleep 10', 'p4'), T0, 'deny'], [R('await sleep(10000)', 'p4', 'b'), T0, 'deny'], [SS('Bash', 'sleep 10', 'p4'), T0, 'deny']]],
+  ['3 sleeps of 10 s, each starting 1 s after the one before ended: the third reaches 30 s', [[R('await sleep(10000)', 'p5', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p5'), T0 + 11000, 'allow'], [SS('PowerShell', 'Start-Sleep 10', 'p5'), T0 + 22000, 'deny']]],
+  ['two sleeps of 10 s with 60 s between the end of the first and the start of the second do not add up', [[R('await sleep(10000)', 'p6', 'a'), T0, 'allow'], [SS('Bash', 'sleep 10', 'p6'), T0 + 70000, 'allow']]],
+  ['the chain holds when the next call starts exactly 15 s after the pause ended', [[SS('Bash', 'sleep 20', 'p7'), T0, 'allow'], [SS('Bash', 'sleep 20', 'p7'), T0 + 35000, 'deny']]],
+  ['the chain is broken when the next call starts 15.001 s after the pause ended', [[SS('Bash', 'sleep 20', 'p8'), T0, 'allow'], [SS('Bash', 'sleep 20', 'p8'), T0 + 35001, 'allow']]],
+  ['the sum stops at the limit: 25 s then 4 s is 29 s, then 1 s more is 30 s', [[SS('Bash', 'sleep 25', 'p9'), T0, 'allow'], [SS('Bash', 'sleep 4', 'p9'), T0, 'allow'], [SS('Bash', 'sleep 1', 'p9'), T0, 'deny']]],
+  ['another session does not add', [[R('await sleep(25000)', 'p10', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p10other', 'a'), T0, 'allow']]],
+  ['another agent in the same session does not add', [[R('await sleep(25000)', 'p11', 'a'), T0, 'allow'], [A(R('await sleep(25000)', 'p11', 'b'), 'agP'), T0, 'allow']]],
+  ['two sleeps of 5 s are 10 s', [[SS('Bash', 'sleep 5', 'p12'), T0, 'allow'], [SS('Bash', 'sleep 5', 'p12'), T0, 'allow']]],
+  ['pauses of background jobs do not add up', [[SS('Bash', 'sleep 25', 'p13', true), T0, 'allow'], [SS('Bash', 'sleep 25', 'p13', true), T0, 'allow'], [SS('Bash', 'sleep 25', 'p13'), T0, 'allow']]],
+  ['a denied pause is not filed', [[SS('Bash', 'sleep 60', 'p14'), T0, 'deny'], [SS('Bash', 'sleep 25', 'p14'), T0, 'allow']]],
+  ['a pause that ended long ago does not count: 25 s, then 25 s two minutes later', [[R('await sleep(25000)', 'p15', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p15', 'b'), T0 + 145000, 'allow']]],
+  ['filed pauses do not change a Poll: the script ended, a later Poll is a wait', [[R('await sleep(5000)', 'p16', 'a'), T0, 'allow'], [P('p16'), T0 + 500, 'allow'], [RP('p16', 'a'), T0 + 9000, 'allow'], [P('p16'), T0 + 15000, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [
@@ -179,8 +197,15 @@ const timed = [
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
 ];
 let fail = 0, n = 0;
-for (const [name, input, want] of cases) { n++; const g = run(input); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
+// Pauses of one caller add up across calls (issue 83), so every single case is a caller of its own.
+const alone = (input, k) => input.session_id === 't' ? Object.assign({}, input, {session_id: 'single' + k}) : input;
+for (const [name, input, want] of cases) { n++; const g = run(alone(input, n)); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
 for (const [name, steps] of sequences) { n++; const got = steps.map(([inp, at]) => run(inp, at)); const ok = got.every((g, k) => g.d === steps[k][2] && g.code === 0); if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got.map(g => g.d).join(',') + (ok ? '' : ' (want ' + steps.map(s => s[2]).join(',') + ')')); }
+// The reason of a deny by the sum names the station, the running total and the number of calls.
+for (const [name, sid, commands, want] of [
+  ['sum deny reason: two pauses of 25 s', 'why1', ['sleep 25', 'sleep 25'], '[station: LongPause] pauses add up to 50 s across 2 calls'],
+  ['sum deny reason: three pauses of 10 s', 'why2', ['sleep 10', 'sleep 10', 'sleep 10'], '[station: LongPause] pauses add up to 30 s across 3 calls'],
+]) { n++; const got = commands.map(c => run(SS('Bash', c, sid), T0)); const last = got[got.length - 1]; const ok = got.slice(0, -1).every(g => g.d === 'allow') && last.d === 'deny' && last.reason.includes(want) && last.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + last.d + (ok ? '' : ' (want "' + want + '", got "' + last.reason.slice(-90) + '")')); }
 for (const [name, input, limit, want = 'allow'] of timed) { n++; const t = Date.now(); const g = run(input); const ms = Date.now() - t; const ok = g.d === want && g.code === 0 && ms < limit; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + ' in ' + ms + ' ms'); }
 // Several hook processes at the same instant (an agent sends several REPL calls in one reply): no start and no end may be lost.
 const par = (inputs, at) => Promise.all(inputs.map(inp => new Promise(res => { const p = spawn(process.execPath, [HOOK], {env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at)})}); p.on('close', res); p.stdin.end(JSON.stringify(inp)); })));

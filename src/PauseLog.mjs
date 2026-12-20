@@ -1,0 +1,70 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { config, ScriptLog } from './HookEvent.mjs';
+
+// The pauses a caller was allowed to start, one row per call: [PAUSE, start, ms].
+// The rows share the caller's state file with the script rows; ScriptHistory
+// skips them because the second field is a time, not an id.
+// Pauses split over several calls add up while each call starts within
+// chainGapMs of the end of the pause before it (a gap of zero or less chains).
+export class PauseLog {
+  constructor(event) {
+    this.event = event;
+  }
+
+  // The chain that runs into a call starting now: { ms, calls }.
+  earlier() {
+    let start = this.event.now;
+    const chain = { ms: 0, calls: 0 };
+    const rows = this.tail();
+    for (let k = rows.length - 1; k >= 0; k--) {
+      const { at, ms } = rows[k];
+      if (start - (at + ms) > config.chainGapMs) break;
+      chain.ms += ms;
+      chain.calls++;
+      start = at;
+    }
+    return chain;
+  }
+
+  append(ms) {
+    ScriptLog.write(this.event, [config.records.pause, this.event.now, ms]);
+  }
+
+  // Only the newest rows are read: the file grows with every call.
+  tail() {
+    const path = this.event.logPath();
+    if (!path) return [];
+    let fd;
+    try {
+      fd = openSync(path, 'r');
+      const { size } = fstatSync(fd);
+      const length = Math.min(size, config.pauseTailBytes);
+      const buffer = Buffer.alloc(length);
+      const read = readSync(fd, buffer, 0, length, size - length);
+      const rows = [];
+      // The first line may be cut in two; it fails to decode and is skipped.
+      for (const line of buffer.toString('utf8', 0, read).split('\n')) {
+        const row = PauseLog.decode(line);
+        if (row) rows.push(row);
+      }
+      return rows.slice(-config.pauseRows);
+    } catch {
+      // As in round 5, missing or unreadable state is no evidence.
+      return [];
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
+  static decode(line) {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(row) || row.length !== config.recordFields || row[0] !== config.records.pause) return;
+    const [, at, ms] = row;
+    if (Number.isFinite(at) && Number.isFinite(ms) && ms > 0) return { at, ms };
+  }
+}

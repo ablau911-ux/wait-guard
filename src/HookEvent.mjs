@@ -117,8 +117,7 @@ export class ScriptLog {
     const phase = event.hook === 'PreToolUse' ? 'start' :
       config.endEvents.includes(event.hook) ? 'end' : undefined;
     if (!phase) return;
-    const path = event.logPath();
-    if (!path) return;
+    if (!event.logPath()) return;
     const id = JsonId.encode(event.raw.tool_use_id);
     const { tool_response: response } = event.raw;
     const rows = [];
@@ -138,9 +137,15 @@ export class ScriptLog {
     } else {
       rows.push([config.records[trackedTool ? 'tool-' + phase : 'script'], id, event.now]);
     }
+    ScriptLog.write(event, ...rows);
+  }
+
+  // One append with a leading separator survives a torn previous record.
+  static write(event, ...records) {
+    const path = event.logPath();
+    if (!path) return;
     mkdirSync(event.dir, { recursive: true });
-    // One append with a leading separator survives a torn previous record.
-    appendFileSync(path, Buffer.from(rows.map(row => '\n' + JSON.stringify(row)).join('')));
+    appendFileSync(path, Buffer.from(records.map(record => '\n' + JSON.stringify(record)).join('')));
   }
 
   // Every string inside a tool response, whatever its JSON shape.
