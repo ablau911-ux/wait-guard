@@ -4,37 +4,86 @@ Wait-guard is a Node.js ES module with no package installation step. Keep `wait-
 
 ## Claude Code
 
-Add a `PreToolUse` command hook for shell and script tools, plus end hooks for script tracking. Replace the path with the stable installed location:
+Register `UserPromptSubmit` to reset the session’s pause total at each user message. Register tool hooks to check calls and track their results. Replace the path with the stable installed location:
 
 ```json
 {
   "hooks": {
-    "PreToolUse": [{
-      "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*",
-      "hooks": [{
-        "type": "command",
-        "command": "node /absolute/path/wait-guard.mjs"
-      }]
-    }],
-    "PostToolUse": [{
-      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
-      "hooks": [{
-        "type": "command",
-        "command": "node /absolute/path/wait-guard.mjs"
-      }]
-    }],
-    "PostToolUseFailure": [{
-      "matcher": "REPL|mcp__serena__.*|mcp__gitea__.*",
-      "hooks": [{
-        "type": "command",
-        "command": "node /absolute/path/wait-guard.mjs"
-      }]
-    }]
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Poll|REPL|Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*|mcp__context-mode__ctx_execute|mcp__context-mode__ctx_batch|mcp__synapse__shell|mcp__ide__executeCode|mcp__synapse__browser_wait",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*|mcp__context-mode__ctx_execute|mcp__context-mode__ctx_batch|mcp__synapse__shell|mcp__ide__executeCode|mcp__synapse__browser_wait",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      },
+      {
+        "matcher": "REPL",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      },
+      {
+        "matcher": "Poll",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell|mcp__serena__.*|mcp__gitea__.*|mcp__context-mode__ctx_execute|mcp__context-mode__ctx_batch|mcp__synapse__shell|mcp__ide__executeCode|mcp__synapse__browser_wait",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      },
+      {
+        "matcher": "REPL|Poll",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/wait-guard.mjs"
+          }
+        ]
+      }
+    ]
   }
 }
 ```
 
-The call log pairs REPL, Serena, and Gitea starts and ends by tool-use ID. Poll can collect a running call or a Serena or Gitea result that finished within 3 seconds. Update all three hook matchers together so a call's start and end are both recorded. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
+The call log pairs REPL, Serena, and Gitea starts and ends by tool-use ID. Poll can collect a running call or a Serena or Gitea result that finished within 3 seconds. Poll needs `PostToolUse` to record delivery of the result. Update all three tool hook matchers together so a call's start and end are both recorded. `WAIT_GUARD_STATE_DIR` selects an isolated state directory; otherwise the system temp directory is used. Do not share one test state directory with a production hook.
 
 ## Codex CLI
 

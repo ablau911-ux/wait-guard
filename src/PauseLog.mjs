@@ -16,8 +16,13 @@ export class PauseLog {
     let start = this.event.now;
     const chain = { ms: 0, calls: 0 };
     const rows = this.tail();
+    const session = this.event.sessionEvent();
+    // Scoped callers keep separate pause totals but share the session's turn boundary.
+    const reset = session === this.event ? undefined :
+      new PauseLog(session).tail().findLast(row => row.reset);
     for (let k = rows.length - 1; k >= 0; k--) {
       const { at, ms } = rows[k];
+      if (rows[k].reset || at < reset?.at) break;
       if (start - (at + ms) > config.chainGapMs) break;
       chain.ms += ms;
       chain.calls++;
@@ -69,8 +74,10 @@ export class PauseLog {
     } catch {
       return;
     }
-    if (!Array.isArray(row) || row.length !== config.recordFields || row[0] !== config.records.pause) return;
+    if (!Array.isArray(row) || row.length !== config.recordFields) return;
     const [, at, ms] = row;
+    if (row[0] === config.records.reset && Number.isFinite(at) && ms === 0) return { at, reset: true };
+    if (row[0] !== config.records.pause) return;
     if (Number.isFinite(at) && Number.isFinite(ms) && ms > 0) return { at, ms };
   }
 }
