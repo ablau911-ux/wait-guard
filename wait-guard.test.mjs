@@ -10,7 +10,7 @@ const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
 const DIR = mkdtempSync(join(tmpdir(), 'wait-guard-test-'));
 const B = String.fromCharCode(96);
 const T0 = 1700000000000;
-const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow', reason = ''; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; reason = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecisionReason) || ''; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr, reason}; };
+const run = (input, at) => { const r = spawnSync(process.execPath, [HOOK], {input: JSON.stringify(input), encoding: 'utf8', env: Object.assign({}, process.env, {WAIT_GUARD_STATE_DIR: DIR, WAIT_GUARD_NOW: String(at || T0)})}); let d = 'allow', reason = ''; if (r.stdout.trim()) { try { const j = JSON.parse(r.stdout); d = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision) || 'allow'; reason = (j.hookSpecificOutput && j.hookSpecificOutput.permissionDecisionReason) || ''; } catch { d = 'bad-json'; } } return {d, code: r.status, err: r.stderr, out: r.stdout, reason}; };
 const R = (code, sid, id) => Object.assign({hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id: sid || 't', tool_input: {code}}, id ? {tool_use_id: id} : {});
 // The end of a script: PostToolUse REPL (also for a script that throws), same tool_use_id as its PreToolUse. Measured live 2026-12-18 12:53.
 const RP = (sid, id, ev) => Object.assign({hook_event_name: ev || 'PostToolUse', tool_name: 'REPL', session_id: sid, tool_input: {code: 'log(1)'}, tool_response: {code: 'log(1)', result: 'ok', stdout: '', stderr: ''}}, id ? {tool_use_id: id} : {});
@@ -162,7 +162,11 @@ const JC = (op, sid, hook, extra, id) => Object.assign({hook_event_name: hook ||
 const JR = (op, sid, status, id) => JC(op, sid, 'PostToolUse', {tool_response: JSON.stringify({operation: op, [op]: {job: {job_id: id || 'j1', status}}})}, id);
 // Issue #118: the logs are one per UTC day (#38), and a chain of pauses (#83) runs across midnight as it does within a day.
 const MIDNIGHT = Date.parse('2027-01-16T00:00:00Z');
+const prompt = session_id => ({ hook_event_name: 'UserPromptSubmit', session_id });
 const sequences = [
+  ['#105 five seconds still chains', [[SS('Bash', 'sleep 25', '105a'), T0, 'allow'], [SS('Bash', 'sleep 25', '105a'), T0 + 30000, 'deny']]],
+  ['#105 prompt starts a fresh chain', [[SS('Bash', 'sleep 25', '105b'), T0, 'allow'], [prompt('105b'), T0 + 25000, 'allow'], [SS('Bash', 'sleep 25', '105b'), T0 + 30000, 'allow']]],
+  ['#105 another session stays chained', [[SS('Bash', 'sleep 25', '105c'), T0, 'allow'], [prompt('105b'), T0 + 25000, 'allow'], [SS('Bash', 'sleep 25', '105c'), T0 + 30000, 'deny']]],
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
   // Issue #117: a script END is never a delivery. The hook fires when the script settles and the result reaches the model in a later Poll reply,
@@ -255,6 +259,13 @@ const timed = [
   ['a 300 KB shell command answers within 3 s', S('Bash', 'echo a; '.repeat(40000)), 3000],
 ];
 let fail = 0, n = 0;
+{
+  const g = run(prompt('105d'), T0);
+  const ok = g.code === 0 && g.out === '' && g.err === '';
+  n++;
+  if (!ok) fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + '#105 prompt exits silently');
+}
 // Pauses of one caller add up across calls (issue 83), so every single case is a caller of its own.
 const alone = (input, k) => input.session_id === 't' ? Object.assign({}, input, {session_id: 'single' + k}) : input;
 for (const [name, input, want] of cases) { n++; const g = run(alone(input, n)); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }

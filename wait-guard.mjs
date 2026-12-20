@@ -39,6 +39,10 @@ async function run() {
     if (event.tool === 'Bash' && process.argv.includes('--powershell')) event.powershell = true;
   }
   let result;
+  if (event.hook === config.promptEvent) {
+    ScriptLog.write(event.sessionEvent(), [config.records.reset, event.now, 0]);
+    return;
+  }
   if (event.hook === 'PreToolUse' || event.explain) {
     result = await inspect(event);
     if (event.explain) return result;

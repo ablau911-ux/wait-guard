@@ -25,13 +25,14 @@
   "prefixChars": 36,
   "hashChars": 16,
   "recordFields": 3,
-  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE", "pause": "PAUSE", "job-start": "JOB_START", "job-end": "JOB_END" },
+  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE", "pause": "PAUSE", "reset": "RESET", "job-start": "JOB_START", "job-end": "JOB_END" },
   "replAsync": {
     "dispatched": "^\\s*\\(dispatched #(\\d{1,12})\\)\\s*$",
     "event": "<event\\b[^<>]{0,512}>",
     "settled": ["\\skind=\"repl-eval\"", "\\sstatus=\"settled\""],
     "number": "\\seval=\"(\\d{1,12})\""
   },
+  "promptEvent": "UserPromptSubmit",
   "endEvents": ["PostToolUse", "PostToolUseFailure"],
   "shellTools": ["Bash", "PowerShell", "mcp__serena__execute_shell_command"],
   "backgroundTools": ["Bash", "PowerShell"],

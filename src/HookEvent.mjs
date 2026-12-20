@@ -98,6 +98,12 @@ export class HookEvent {
     return join(this.dir, key + '.' + day.toISOString().slice(0, 10) + '.log');
   }
 
+  sessionEvent() {
+    const { session_id, agent_id, transcript_path } = this.raw;
+    if (agent_id === undefined && transcript_path === undefined) return this;
+    return Object.assign(Object.create(HookEvent.prototype), this, { raw: { session_id } });
+  }
+
   callerKey() {
     const { session_id, agent_id, transcript_path } = this.raw;
     if (typeof session_id !== 'string' || !session_id) return '';
