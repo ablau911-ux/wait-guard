@@ -53,6 +53,7 @@ export class NumberReader {
 
   factor(depth) {
     const sign = this.take('-') ? -1 : 1;
+    if (sign === 1) this.take('+');
     if (this.take('(')) {
       const n = this.sum(depth + 1);
       return this.take(')') ? sign * n : NaN;

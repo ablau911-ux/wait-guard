@@ -25,6 +25,20 @@ const pre = (tool_name, tool_input, extra = {}) => ({
   hook_event_name: 'PreToolUse', tool_name, tool_input, session_id: 'review', ...extra,
 });
 
+test('#174 unary plus short pause passes like an unsigned pause', () => {
+  for (const code of ['await sleep(2000)', 'await sleep(+2000)']) {
+    assert.equal(call(state(), pre('REPL', { code })), undefined, code);
+  }
+});
+
+test('#174 unary plus long pause is blocked by LongPause like an unsigned pause', () => {
+  for (const code of ['await sleep(60000)', 'await sleep(+60000)']) {
+    const output = call(state(), pre('REPL', { code })).hookSpecificOutput;
+    assert.equal(output.permissionDecision, 'deny', code);
+    assert.match(output.permissionDecisionReason, /LongPause/, code);
+  }
+});
+
 test('#173 Poll explains tracking limits after REPL launches five agents', () => {
   const dir = state();
   const event = pre('REPL', { code: 'await Promise.all([1,2,3,4,5].map(i => tools.Agent({prompt: String(i), run_in_background: true})))' }, { tool_use_id: 'launch' });
