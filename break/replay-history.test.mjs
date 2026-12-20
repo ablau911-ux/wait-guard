@@ -1,7 +1,8 @@
 // replay-history.test.mjs: known answers for break/replay-history.mjs (issue #42). Run: node break/replay-history.test.mjs
 // Builds a tiny SYNTHETIC transcripts root in a private temp folder (never the real ~/.claude/projects), replays it into a scratch result file and checks:
 // every guarded tool (the script tool, the shell tools and every door of src/config.json) was replayed, counted per tool; a long wait through each door
-// is denied and shown with its real tool_input unchanged; a quiet call is not denied; a call of any other tool is not replayed.
+// is denied and shown with its real tool_input unchanged; a quiet call is not denied; short pauses from different sessions that add up past the limit are not denied
+// (each replayed call is its own caller, #114); a call of any other tool is not replayed.
 // The replay child also gets the scratch folder as its home, so even a replay that ignores the root setting reads only the synthetic data.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -27,8 +28,8 @@ const DOORS = {
   },
 };
 
-const calls = []; // { tool, input, wait }: wait = the guard must deny this call
-const add = (tool, input, wait = false) => calls.push({ tool, input, wait });
+const calls = []; // { tool, input, wait, session }: wait = the guard must deny this call; session = the transcript file it is written to
+const add = (tool, input, wait = false, session = 'session') => calls.push({ tool, input, wait, session });
 add(config.scriptTool, { code: 'log(1 + 1)' });
 add(config.scriptTool, { code: 'log(1 + 1)' }); // the same call again: counted twice, replayed once
 for (const tool of config.shellTools) add(tool, { command: 'git status', description: 'synthetic quiet call' });
@@ -39,6 +40,12 @@ for (const tool of Object.keys(config.doors)) {
   add(tool, door.quiet);
   add(tool, door.wait, true);
 }
+// Short pauses, each from its own synthetic session: each passes alone, any two add up past the limit. A replay that lets calls share one caller
+// denies the later ones, which never happens live. Ten of them, because the replay runs 8 at once: from the ninth on, an earlier one has ended and left its pause.
+const SHORT = Array.from({ length: 10 }, (_, i) => Math.floor(config.waitMs / 1000) - 10 + i);
+ok('short pauses each pass alone and any two add up past the limit', SHORT.every(s => s * 1000 < config.waitMs) && 2 * Math.min(...SHORT) * 1000 >= config.waitMs, 'short pauses ' + SHORT.join(',') + ' s, limit ' + config.waitMs + ' ms');
+const shortCommands = SHORT.map(s => 'sleep ' + s);
+for (const [i, command] of shortCommands.entries()) add('Bash', { command, description: 'synthetic short pause' }, false, 'short-' + i);
 const OTHER = 'Read';
 add(OTHER, { file_path: 'C:/synthetic/none.txt' }); // not a guarded tool: must not be replayed
 
@@ -52,7 +59,9 @@ const base = mkdtempSync(join(tmpdir(), 'wg-replay-test-'));
 const home = join(base, 'home'), root = join(home, '.claude', 'projects'), resultFile = join(base, 'replay-result.json');
 mkdirSync(join(root, 'synthetic-project'), { recursive: true });
 const record = (c, i) => JSON.stringify({ type: 'assistant', message: { model: 'synthetic-model', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_synthetic_' + i, name: c.tool, input: c.input }] } });
-writeFileSync(join(root, 'synthetic-project', 'session.jsonl'), calls.map(record).join('\n') + '\n');
+const sessions = new Map(); // one transcript file per synthetic session
+calls.forEach((c, i) => sessions.set(c.session, [...(sessions.get(c.session) || []), record(c, i)]));
+for (const [name, lines] of sessions) writeFileSync(join(root, 'synthetic-project', name + '.jsonl'), lines.join('\n') + '\n');
 
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(home|userprofile|wait_guard_hook)$/i.test(key)) delete env[key];
@@ -63,7 +72,7 @@ let summary = null;
 try { summary = JSON.parse(run.stdout.trim().split('\n').pop()); } catch { /* reported below */ }
 ok('replay exits 0 and prints its summary', run.status === 0 && summary !== null, 'exit ' + run.status + ', stderr ' + String(run.stderr).slice(0, 300) + ', stdout ' + String(run.stdout).slice(0, 200));
 if (summary) {
-  ok('replay read only the one synthetic transcript', summary.files === 1, 'files ' + summary.files);
+  ok('replay read only the synthetic transcripts', summary.files === sessions.size, 'files ' + summary.files + ', want ' + sessions.size);
   for (const [tool, n] of Object.entries(perTool)) ok('replayed ' + tool + ' (' + n + ' distinct)', summary.byTool?.[tool] === n, 'got ' + summary.byTool?.[tool]);
   const extra = Object.keys(summary.byTool || {}).filter(tool => !(tool in perTool));
   ok('no tool outside the guarded set is replayed', extra.length === 0, 'extra ' + extra.join(','));
@@ -84,6 +93,7 @@ for (const c of waits) {
   const shown = Object.hasOwn(config.doors, c.tool) ? JSON.stringify(c.input) : c.input.command;
   ok('deny of ' + c.tool + ' shows the real input unchanged', hit.text === shown, 'text ' + hit.text);
 }
+for (const command of shortCommands) ok('short pause from its own session is not denied: ' + command, !result.list.some(d => d.tool === 'Bash' && d.text === command), 'in the deny list: calls of different callers must not add up');
 ok('no quiet call is in the deny list', result.list.length === waits.length, 'list has ' + result.list.length + ', want ' + waits.length);
 
 console.log('replay-history: ' + passed + ' passed, ' + failed + ' failed (scratch folder ' + base + ')');
