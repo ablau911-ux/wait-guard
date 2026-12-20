@@ -1592,7 +1592,9 @@ export class ScriptReader {
       const template = w[start] === tick && last > start + 2;
       const from = this.offsets[start] + 1;
       const written = template && this.source.slice(from, Math.min(from + config.previewChars, this.offsets[last - 1]));
+      const step = { command, count: place.count };
       for (const item of items) {
+        if (item.type === 'pause' && !item.background && !item.limit) item.step = step;
         if (template) item.text = written;
         this.items.push(item);
       }

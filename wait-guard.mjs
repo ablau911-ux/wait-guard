@@ -69,7 +69,7 @@ async function run() {
     try {
       // An allowed pause joins the running sum of this caller's pauses.
       const { PauseLog } = await import('./src/PauseLog.mjs');
-      new PauseLog(event).append(result.pause);
+      new PauseLog(event).append(result.pause, result.steps, result.used);
     } catch {
       // Without the row the next call starts a new sum.
     }
