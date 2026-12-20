@@ -281,6 +281,26 @@ check('BusyLoop: while on a condition with an empty body', js("while (!fs.exists
 check('BusyLoop: endless for with an empty body', js('for (;;) {}\nawait sleep(100)'), 'block', 'BusyLoop');
 check('BusyLoop: shell while true with a colon body', sh('while :; do :; done'), 'block', 'BusyLoop');
 
+// ---- a busy wait to a clock deadline is waiting, whatever its body does: it counts as a pause of the time left (issue 77, 2026-12-19)
+check('LongPause: a counting loop on the clock for 40 s', js('const t9 = Date.now() + 40000; let n9 = 0; while (Date.now() < t9) { n9++; }'), 'block', 'LongPause');
+check('LongPause: a loop with two statements on the clock for 60 s', js('let i = 0, total = 0; const end = Date.now() + 60000; while (Date.now() < end) { i++; total += i; }'), 'block', 'LongPause');
+check('LongPause: a for with only a test on the clock for 45 s', js('let x = 1; const t = Date.now() + 45000; for (;Date.now() < t;) { x = x * 2 }'), 'block', 'LongPause');
+check('LongPause: performance.now for 40 s', js('let n = 0; const t = performance.now() + 40000; while (performance.now() < t) { n++ }'), 'block', 'LongPause');
+check('LongPause: a do while on the clock for 40 s', js('let n = 0; const t = Date.now() + 40000; do { n++ } while (Date.now() < t)'), 'block', 'LongPause');
+check('LongPause: time since a start for 40 s', js('let n = 0; const t0 = Date.now(); while (Date.now() - t0 < 40000) { n++ }'), 'block', 'LongPause');
+check('LongPause: a deadline made of a start and a named length', js('let n = 0; const span = 40000; const start = Date.now(); const end = start + span; while (Date.now() < end) { n++ }'), 'block', 'LongPause');
+check('LongPause: a guard joined with AND does not hide the deadline', js('let n = 0, done = false; const t = Date.now() + 40000; while (!done && Date.now() < t) { n++ }'), 'block', 'LongPause');
+check('LongPause: a helper that spins until its argument has passed', js('function spin(ms) { const end = Date.now() + ms; let n = 0; while (Date.now() < end) { n++ } }\nspin(40000)'), 'block', 'LongPause');
+check('LongPause: a 20 s busy loop and a 20 s sleep add up', js('const t = Date.now() + 20000; let n = 0; while (Date.now() < t) { n++ }\nawait sleep(20000)'), 'block', 'LongPause');
+check('PauseOfUnknownLength: a deadline from a name with no value', js('let n = 0; while (Date.now() < deadline) { n++ }'), 'block', 'PauseOfUnknownLength');
+check('PauseOfUnknownLength: a clock test joined with OR can outlast the clock', js('let n = 0; const t = Date.now() + 2000; while (Date.now() < t || pending) { n++ }'), 'block', 'PauseOfUnknownLength');
+check('ShortPause: a counting loop on the clock for 2 s', js('let n = 0; const t = Date.now() + 2000; while (Date.now() < t) { n++ }'), 'pass', 'ShortPause');
+// a loop that awaits real work keeps the deadline-loop rules it had before (these must pass on the old code too)
+check('a loop that awaits real work each round is not a busy wait', js('const t = Date.now() + 60000; while (Date.now() < t) { await work(); }'), 'pass');
+check('PauseInLoop: a deadline loop that awaits work and sleeps 1 s each round', js('const t = Date.now() + 20000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'block', 'PauseInLoop');
+check('ShortPause: 20 rounds of work and a 1 s pause is 20 s', js('for (let i = 0; i < 20; i++) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
+check('a counted loop to a million is not a busy wait', js('let n = 0; for (let i = 0; i < 1e6; i++) { n++ }'), 'pass');
+
 // ---- found by the review of the build (2026-12-18 17:10 IST): each input below gave the wrong answer or took too long (plan section 5b)
 const rv = newDir(), LIMIT = 2000;
 // The real answer of the hook, not --explain: deny or allow, a clean contract, and the time it took.
