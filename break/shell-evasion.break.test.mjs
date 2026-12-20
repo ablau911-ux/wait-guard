@@ -245,7 +245,7 @@ timed('1 MB of rtk then ls', 'b', 'rtk '.repeat(250000) + 'ls', 'allow', 'long w
 // ===== K. questions for the owner (rule gaps, not counted as breaks) =====
 question('watch mode build tool in the foreground', run('b', 'npx tsc --watch'), 'tsc --watch never ends; the call is stuck like tail -f. Deny or allow? Same for npm run watch:css, jest --watch, nodemon.');
 question('npm run watch css', run('b', 'npm run watch:css'), 'a foreground watcher script; the guard cannot see inside npm scripts. Deny every watch named script, or leave it?');
-question('local script named watch', run('b', './watch'), 'a project script called watch is denied like the watch tool; is that wanted?');
+question('local script named watch', run('b', './watch'), 'Decided in #12: allow relative paths such as ./watch because they name local scripts; bare names and absolute paths remain tools.');
 question('wait on package', run('b', 'npx wait-on tcp:3000'), 'a pure wait for a background server (npx wait-on, wait-port, wait-for-it.sh). Add a list of known waiters?');
 question('busy loop with no wait inside', run('b', 'until [ -f /tmp/ready ]; do :; done'), 'a polling loop with no sleep burns the CPU; the rule says any wait inside a loop. Treat a loop whose body is empty as a wait?');
 question('busy loop on a command', run('b', 'while ! nc -z localhost 3000; do true; done'), 'same question with a command as the test');

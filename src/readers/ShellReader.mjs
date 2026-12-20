@@ -6,6 +6,7 @@ import { NumberReader } from './NumberReader.mjs';
 const { shell, waitMs } = config;
 const net = new Net();
 const watchPattern = new RegExp(shell.watchPattern);
+const absolutePath = new RegExp(shell.absolutePath, 'i');
 
 // Piped text can contain a shell command or an interpreter call.
 function hasPause(text) {
@@ -27,6 +28,11 @@ const flags = Object.fromEntries(Object.entries(shell.commandFlags).map(([kind, 
 function executable(path) {
   const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
   return path.slice(start).toLowerCase().replace(/\.exe$/, '');
+}
+
+// A relative path (./watch, tools/watch) names a file of the project, not a tool from PATH.
+function isLocalFile(path) {
+  return /[\\/]/.test(path) && !absolutePath.test(path);
 }
 
 function rangeLength(first, last, step) {
@@ -478,7 +484,7 @@ export class ShellReader {
         words[0].length < shortestSign && !words[0].includes('=')) return;
     let i = 0;
     let deadline = Infinity;
-    let name;
+    let name, local;
     while (i < words.length) {
       let raw = words[i++];
       const assignment = /^\$?(\w+)=(.*)$/s.exec(raw);
@@ -499,6 +505,7 @@ export class ShellReader {
         continue;
       }
       name = executable(raw);
+      local = isLocalFile(raw);
       if (!Object.hasOwn(shell.wrappers, name)) break;
       const wrapper = shell.wrappers[name];
       if (wrapper.subcommands?.includes(words[i])) i++;
@@ -592,10 +599,12 @@ export class ShellReader {
       this.items.push({ ...fact, type: 'unknown' });
     } else if (shell.probe.includes(name) || net.catch(i === 1 ? text : words.slice(i - 1).join(' ')).length) {
       const lower = args.map(arg => arg.toLowerCase());
+      // A project script named like an endless tool (./watch) is a file, not that tool.
+      const projectScript = local && shell.forever.includes(name);
       const timeout = Object.hasOwn(shell.timedWait, name) ? lower.indexOf(shell.timedWait[name]) : -1;
       if (timeout >= 0) {
         this.items.push({ ...fact, type: 'pause', ms: this.duration(args[timeout + 1]) });
-      } else if (EndlessFollow.matches(name, args, lower, context.powershell)) {
+      } else if (!projectScript && EndlessFollow.matches(name, args, lower, context.powershell)) {
         this.items.push({ ...fact, type: 'follow', name });
       } else if (shell.probe.includes(name)) {
         const index = lower.findIndex(arg => shell.countFlags.includes(arg));

@@ -150,6 +150,37 @@ check('EndlessFollow: gh run watch', sh('gh run watch 12345'), 'block', 'Endless
 check('EndlessFollow: behind stdbuf', sh('stdbuf -oL tail -f app.log'), 'block', 'EndlessFollow');
 check('EndlessFollow: ping -t', sh('ping -t 10.0.0.1'), 'block', 'EndlessFollow');
 
+// ---- absolute and wrapped paths remain tools (#12)
+for (const command of [
+  '%TOOLS%/watch', '$HOME/bin/watch', '$env:TOOLS/watch',
+  String.raw`\\srv\tools\watch`, '/x/watch',
+  'sudo /x/watch', 'command /x/watch', 'exec /x/watch',
+  'env /x/watch', 'npx /x/watch',
+]) check('absolute tool: ' + command, ps(command), 'block', 'EndlessFollow');
+for (const command of ['sudo ./watch', 'command ./watch', 'exec ./watch', 'npx ./watch', '& ./watch']) {
+  check('wrapped local script: ' + command, ps(command), 'pass');
+}
+
+// ---- a project script named like an endless tool (watch, waitfor, inotifywait) is a file, not that tool (#12); a bare name and an absolute path stay the tool
+check('EndlessFollow: watch with a count and a command', sh('watch -n 5 ls'), 'block', 'EndlessFollow');
+check('EndlessFollow: watch with a command', sh('watch ls'), 'block', 'EndlessFollow');
+check('EndlessFollow: watch by full path', sh('/usr/bin/watch -n 1 date'), 'block', 'EndlessFollow');
+check('EndlessFollow: watch by home path', sh('~/bin/watch -n 1 date'), 'block', 'EndlessFollow');
+check('EndlessFollow: watch.exe by Windows path', ps('C:\\tools\\watch.exe -n 1 date'), 'block', 'EndlessFollow');
+check('EndlessFollow: watch behind env', sh('env FOO=1 watch ls'), 'block', 'EndlessFollow');
+check('EndlessFollow: inotifywait by full path', sh('/usr/bin/inotifywait -m src'), 'block', 'EndlessFollow');
+check('LongPause: a relative path does not hide sleep', sh('./sleep 60'), 'block', 'LongPause');
+check('EndlessFollow: a relative path does not hide ping -t', sh('./ping -t 10.0.0.1'), 'block', 'EndlessFollow');
+check('local script: ./watch', sh('./watch'), 'pass');
+check('local script: ../tools/watch --once', sh('../tools/watch --once'), 'pass');
+check('local script: scripts/watch', sh('scripts/watch'), 'pass');
+check('local script: ./watch with arguments', sh('./watch -n 5 ls'), 'pass');
+check('local script: behind env', sh('env FOO=1 ./watch'), 'pass');
+check('local script: ./inotifywait', sh('./inotifywait -m src'), 'pass');
+check('local script: ./waitfor', sh('./waitfor Ready'), 'pass');
+check('local script: PowerShell .\\watch', ps('.\\watch'), 'pass');
+check('local script: PowerShell scripts\\watch.exe', ps('scripts\\watch.exe -n 1 date'), 'pass');
+
 check('BusyLoop: until with a colon body', sh('until [ -f done.txt ]; do :; done'), 'block', 'BusyLoop');
 
 check('PauseInLoop: while curl', sh('while ! curl -sf http://localhost:3000/health; do sleep 2; done'), 'block', 'PauseInLoop');
