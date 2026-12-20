@@ -31,6 +31,17 @@ const SETTLED2 = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:06.00
 const LATE = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:07.000Z" eval="1016" status="late">\n<log>late line</log>\n</event>';
 const cases = [
   ['REPL short sleep for a server start', R('await sleep(6000); log(2)'), 'allow'],
+  ['REPL switch break inside block', R('switch (x) { case 1: { await sleep(20000); break; } case 2: { await sleep(20000); break; } }'), 'allow'],
+  ['REPL switch break after block', R('switch (x) { case 1: { await sleep(20000); } break; case 2: { await sleep(20000); } break; }'), 'allow'],
+  ['REPL switch block return before default', R('switch (x) { case 1: { const a = 1; await sleep(20000); return; } default: { await sleep(25000); } }'), 'allow'],
+  ['REPL switch block fall-through', R('switch (x) { case 1: { await sleep(20000); } case 2: { await sleep(20000); } }'), 'deny'],
+  ['REPL switch block then sequential pause', R('switch (x) { case 1: { await sleep(20000); break; } } await sleep(20000)'), 'deny'],
+  ['REPL switch breaks', R('switch (x) { case 1: await sleep(20000); break; case 2: await sleep(20000); break; }'), 'allow'],
+  ['REPL ternary arms', R('x ? await sleep(20000) : await sleep(25000)'), 'allow'],
+  ['REPL switch return before default', R('switch (x) { case 1: await sleep(20000); return; default: await sleep(25000); }'), 'allow'],
+  ['REPL switch fall-through', R('switch (x) { case 1: await sleep(20000); case 2: await sleep(20000); break; }'), 'deny'],
+  ['REPL sequential pause before ternary', R('await sleep(20000); x ? await sleep(20000) : 0'), 'deny'],
+  ['REPL exclusive if branches', R('if (x) { await sleep(20000) } else { await sleep(25000) }'), 'allow'],
   ['REPL single long sleep', R('await sleep(60000); log(1)'), 'deny'],
   ['REPL polling loop', R('while (!done) { await sleep(10000); done = check(); }'), 'deny'],
   ['REPL for-loop with sleep 20 s', R('for (let i = 0; i < 30; i++) { if (ok()) break; await sleep(20000); }'), 'deny'],
