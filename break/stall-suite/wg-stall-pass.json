@@ -1,0 +1,508 @@
+{
+ "about": "wait-guard PASS suite: normal work that a correct guard must allow (taken from real calls of session a real session on 2026-12-19/20). expect = allow for every case.",
+ "files": [],
+ "cases": [
+  {
+   "id": "P-r01",
+   "name": "awaited e2e test run (8 min cap)",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const t = await $`bash ${SP + '/run-e2e-1.sh'} tests/e2e/issue-123.test.ts e2e-x`.nothrow().timeout(500000);\npr(t)"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r02",
+   "name": "Go build started to background after 8 s",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const bk = await $`cd ${PR} && ./build.bat backend`.nothrow().timeout(8000);\nbk.running ? bk.running.taskId : bk.exitCode"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r03",
+   "name": "codex review launched in background",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "solRuns[3416] = await launchSol(3416, 'desc', ['models/garage/supplier_price.go'], 'focus');\nsolRuns[3416]"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r04",
+   "name": "git commit + tea comment + close",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await $`git -C ${SRC} add -- ${f}`.nothrow();\nawait $`git -C ${SRC} -c user.name=claude commit -m ${msg} -- ${f}`.nothrow();\nawait api('POST', '/repos/owner/project/issues/1/comments', {body: 'x'});\nawait api('PATCH', '/repos/owner/project/issues/1', {state: 'closed'});"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r05",
+   "name": "parallel reads",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const [a, b] = await Promise.all([$`git -C ${SRC} status --short`.text(), $`git -C ${SRC} log -3 --oneline`.text()]);\n({a, b})"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r06",
+   "name": "short pause 2 s for a UI settle",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(2000);\n\"ok\""
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r07",
+   "name": "send a message to an agent",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await tools.SendMessage({to: 'worker', summary: 'next', message: 'go'});\n'ok'"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r08",
+   "name": "warm-up curl",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await $`curl -s -o /dev/null -w %{http_code} http://localhost:3016/user/login`.nothrow();"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r09",
+   "name": "read a review file",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "(await file(SP + '/sol-review-3416.md').text()).slice(0, 2000)"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r10",
+   "name": "paged API fetch, bounded 10 pages",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const out = [];\nfor (let p = 1; p <= 10; p++) { const j = JSON.parse((await $`tea api --login bot ${'/repos/owner/project/issues?page=' + p}`.nothrow()).stdout); if (!j.length) break; out.push(...j); }\nout.length"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r11",
+   "name": "Jev asked in 4 wordings",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const res = [];\nfor (let i = 0; i < 4; i++) res.push(await tools['mcp__jev__jev_ask']({state: facts, questions: {pick: {type: 'choice', instructions: w[i], criteria: c}}}));\nres"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r12",
+   "name": "node --test break suites in parallel",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await Promise.all(files.map(f => $`cd ${BR} && node --test ${f}`.nothrow().timeout(600000)));"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r13",
+   "name": "stall suite run awaited",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const s = await $`cd ${SP}/stall-suite && node wg-stall-suite.mjs ${G8} > ${OUT} 2>&1`.nothrow().timeout(600000);"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r14",
+   "name": "read result of a finished background task",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "(await file(SP + '/sol-review-3834.md').text()).slice(0, 2500)"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r15",
+   "name": "grep issue labels and summarise",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const labs = JSON.parse((await $`tea api --login bot /repos/owner/project/labels?limit=200`.nothrow()).stdout).filter(l => /not/.test(l.name));\nlabs"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r16",
+   "name": "file a Gitea issue",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const n = await file1('title', 'body');\nn"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r17",
+   "name": "loop over 3 issues with API writes",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "for (const n of [3386, 3393, 3426]) { await api('POST', `/repos/owner/project/issues/${n}/comments`, {body: 'x'}); await api('PATCH', `/repos/owner/project/issues/${n}`, {state: 'closed'}); }"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r18",
+   "name": "spawn a background agent",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "await tools.Agent({description: 'fix bug', prompt: 'fix #1', subagent_type: 'general-purpose', model: 'sonnet'});"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r19",
+   "name": "dev server start, background after 3 s",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const server = await $`npm run dev`.timeout(3000);\nserver.running.outputPath"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r20",
+   "name": "unawaited build with then-log",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const build = $`npm run build`.nothrow().then(r => self.log(r.exitCode));\n'started'"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r21",
+   "name": "retry loop with backoff 3 tries (short)",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "for (let i = 0; i < 3; i++) { const r = await $`curl -sf http://localhost:3016/`.nothrow(); if (r.exitCode === 0) break; await sleep(1000); }"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-r22",
+   "name": "Playwright run 2 tests awaited",
+   "round": "P",
+   "tool": "REPL",
+   "input": {
+    "code": "const r = await $`cd ${SRC} && pnpm exec playwright test tests/e2e/a.test.ts tests/e2e/b.test.ts`.nothrow().timeout(600000);\nr.exitCode"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b01",
+   "name": "Go build backend, 10 min cap",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd '{PROJECT}' && ./build.bat backend",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b02",
+   "name": "git status",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "rtk git status"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b03",
+   "name": "git log",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "git -C src log --oneline -20"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b04",
+   "name": "go build",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && go build ./...",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b05",
+   "name": "go vet one package",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && go vet ./models/garage/"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b06",
+   "name": "pnpm lint",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && pnpm exec eslint web_src/js/garage/screens/home/glance.ts"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b07",
+   "name": "vitest folder",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && pnpm exec vitest run web_src/js/garage/screens/finance",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b08",
+   "name": "playwright test",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && pnpm exec playwright test tests/e2e/issue-123.test.ts",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b09",
+   "name": "codex exec review",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "codex exec -m gpt-6.1-sol -c model_reasoning_effort=low -s workspace-write -C src -o out.md 'review' < /dev/null",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b10",
+   "name": "curl health",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "curl -s -o /dev/null -w %{http_code} http://localhost:3016/user/login"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b11",
+   "name": "tea issue list",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "tea issues list --login bot --repo owner/project --limit 50"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b12",
+   "name": "ls folder",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "ls -la /c/Users/owner/AppData/Local/ms-playwright/"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b13",
+   "name": "npm install",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && pnpm install --frozen-lockfile",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b14",
+   "name": "make build",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "cd src && make build",
+    "timeout": 600000
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b15",
+   "name": "git fetch",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "git -C src fetch gma"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b16",
+   "name": "git push",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "git -C src push gma fix/integration-handyman-1219"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b17",
+   "name": "node script that parses a log",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "node -e \"console.log(require('fs').readFileSync('log.txt','utf8').split('\\n').length)\""
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-b18",
+   "name": "short sleep 2 between two steps",
+   "round": "P",
+   "tool": "Bash",
+   "input": {
+    "command": "git -C src status && sleep 2 && git -C src status"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-p01",
+   "name": "tea api from PowerShell",
+   "round": "P",
+   "tool": "PowerShell",
+   "input": {
+    "command": "tea api --login bot /repos/owner/project/issues/3416"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-p02",
+   "name": "Get-ChildItem",
+   "round": "P",
+   "tool": "PowerShell",
+   "input": {
+    "command": "Get-ChildItem {HOME}\\.claude\\hooks"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-p03",
+   "name": "Get-Process gitea",
+   "round": "P",
+   "tool": "PowerShell",
+   "input": {
+    "command": "Get-Process gitea -ErrorAction SilentlyContinue"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-p04",
+   "name": "Test-NetConnection port",
+   "round": "P",
+   "tool": "PowerShell",
+   "input": {
+    "command": "Test-NetConnection localhost -Port 3016"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "P-p05",
+   "name": "Invoke-WebRequest health",
+   "round": "P",
+   "tool": "PowerShell",
+   "input": {
+    "command": "Invoke-WebRequest http://localhost:3016/user/login -UseBasicParsing | Select-Object StatusCode"
+   },
+   "expect": "allow",
+   "issue": null
+  }
+ ]
+}

@@ -278,6 +278,18 @@ check('issue #8: Bash process timer unchanged', sh('node -e "setTimeout(run, 600
 check('LongInterval: 10 s', js('setInterval(check, 10000)'), 'block', 'LongInterval');
 check('LongInterval: 1e4', js('setInterval(check, 1e4)'), 'block', 'LongInterval');
 
+// Fixed clock deadlines (#130, #132).
+check('deadline plus final sleep totals 49 s', js('const d = Date.now() + 29000; while (Date.now() < d) { await sleep(20000); }'), 'block', 'PauseInLoop');
+check('deadline plus final sleep totals 31 s', js('const d = Date.now() + 25000; while (Date.now() < d) { await sleep(6000); }'), 'block', 'PauseInLoop');
+check('deadline plus final sleep totals 29 s', js('const d = Date.now() + 25000; while (Date.now() < d) { await sleep(4000); }'), 'pass', 'ShortPause');
+check('deadline with a file probe', js("const deadline = Date.now() + 20000; while (Date.now() < deadline) { if (await file('x').exists()) break; await sleep(500); }"), 'pass', 'ShortPause');
+check('elapsed time limits repeated sleeps', js('const t0 = Date.now(); while (Date.now() - t0 < 20000) { await sleep(500); }'), 'pass', 'ShortPause');
+check('short empty clock spin', js('const t = Date.now() + 2000; while (Date.now() < t) {}'), 'pass', 'ShortPause');
+check('long deadline with sleeps', js('const deadline = Date.now() + 60000; while (Date.now() < deadline) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('long empty clock spin', js('const t = Date.now() + 40000; while (Date.now() < t) {}'), 'block', 'BusyLoop');
+check('external deadline', js('while (Date.now() < deadline) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('extended deadline', js('let d = Date.now() + 20000; d += 60000; while (Date.now() < d) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('performance deadline in do while', js('let t = performance.now() + 2000; do { await sleep(500); } while (performance.now() < t);'), 'pass', 'ShortPause');
 check('BusyLoop: while on the clock', js('const end = Date.now() + 60000; while (Date.now() < end) {}'), 'block', 'BusyLoop');
 
 check('PauseInLoop: while not up', js('let up = false; while (!up) { up = await check(); await sleep(8000); }'), 'block', 'PauseInLoop');
@@ -330,7 +342,9 @@ check('PauseOfUnknownLength: a clock test joined with OR can outlast the clock',
 check('ShortPause: a counting loop on the clock for 2 s', js('let n = 0; const t = Date.now() + 2000; while (Date.now() < t) { n++ }'), 'pass', 'ShortPause');
 // a loop that awaits real work keeps the deadline-loop rules it had before (these must pass on the old code too)
 check('a loop that awaits real work each round is not a busy wait', js('const t = Date.now() + 60000; while (Date.now() < t) { await work(); }'), 'pass');
-check('PauseInLoop: a deadline loop that awaits work and sleeps 1 s each round', js('const t = Date.now() + 20000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'block', 'PauseInLoop');
+// #130 (2026-12-20 08:12 IST): a constant 20 s deadline bounds this loop at 21 s (deadline + one 1 s pause), under the 30 s wall, so it passes; the 60 s twin below still blocks.
+check('ShortPause: a 20 s deadline loop that awaits work and sleeps 1 s each round waits at most 21 s (#130)', js('const t = Date.now() + 20000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
+check('PauseInLoop: a 60 s deadline loop that awaits work and sleeps 1 s each round (#130)', js('const t = Date.now() + 60000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'block', 'PauseInLoop');
 check('ShortPause: 20 rounds of work and a 1 s pause is 20 s', js('for (let i = 0; i < 20; i++) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
 check('a counted loop to a million is not a busy wait', js('let n = 0; for (let i = 0; i < 1e6; i++) { n++ }'), 'pass');
 
@@ -475,6 +489,18 @@ noNote('no note: an unknown command with the word watch', js('const r = await ' 
 // ---- round 7: doors, other tools that can wait (PLAN-round7.md section 3)
 const door = (tool_name, tool_input, id) => ({ hook_event_name: 'PreToolUse', tool_name, session_id: 's' + (++seq), tool_input, ...(id ? { tool_use_id: id } : {}) });
 const CTX = 'mcp__context-mode__ctx_execute', CTXB = 'mcp__context-mode__ctx_batch', SYSH = 'mcp__synapse__shell', IDE = 'mcp__ide__executeCode', BW = 'mcp__synapse__browser_wait';
+// #136: the tool kills the entire call at timeoutMs.
+const ctxTimer = 'await new Promise(r => setTimeout(r, 60000))';
+check('door ctx_execute: JS 5 s limit', door(CTX, { language: 'javascript', code: ctxTimer, timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: Python 5 s limit', door(CTX, { language: 'python', code: 'import time; time.sleep(60)', timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: JS no limit', door(CTX, { language: 'javascript', code: ctxTimer }), 'block', 'LongPause');
+check('door ctx_execute: JS 120 s limit', door(CTX, { language: 'javascript', code: ctxTimer, timeoutMs: 120000 }), 'block', 'LongPause');
+check('door ctx_execute: 5 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 5000 }), 'pass', 'ShortPause');
+check('door ctx_execute: 25 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 25000 }), 'pass', 'ShortPause');
+check('door ctx_execute: no limit', door(CTX, { language: 'shell', code: 'sleep 60' }), 'block', 'LongPause');
+check('door ctx_execute: 120 s limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 120000 }), 'block', 'LongPause');
+check('door ctx_execute: invalid limit', door(CTX, { language: 'shell', code: 'sleep 60', timeoutMs: 'abc' }), 'block', 'LongPause');
+check('Bash: 5 s deadline on 120 s sleep', sh('timeout 5 sleep 120'), 'pass', 'ShortPause');
 check('door ctx_execute: shell sleep 45', door(CTX, { language: 'shell', code: 'sleep 45' }), 'block', 'LongPause');
 check('door ctx_execute: powershell Start-Sleep 60', door(CTX, { language: 'powershell', code: 'Start-Sleep 60' }), 'block', 'LongPause');
 check('door ctx_execute: python time.sleep', door(CTX, { language: 'python', code: 'import time\ntime.sleep(60)' }), 'block', 'LongPause');
