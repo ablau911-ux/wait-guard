@@ -418,18 +418,87 @@ export class ScriptReader {
   // Skip nested callbacks: a timer started by another timer is sequential.
   resolverTimers(i) {
     const { words: w, pairs } = this;
-    const first = i + 2;
-    const params = w[first] === 'function' ? first + 1 : first;
-    const close = w[params] === '(' ? pairs[params] : params;
-    const resolve = w[params] === '(' ? w[params + 1] : w[params];
-    const body = close + (w[close + 1] === '=>' ? 2 : 1);
-    if (w[body] !== '{' || !identifier.test(resolve)) return;
-    for (let k = body + 1; k < pairs[body]; k++) {
+    const executor = this.executor(i);
+    if (!executor) return;
+    const { resolve, first, last } = executor;
+    for (let k = first; k < last; k++) {
       if (pairs[k] > k) k = pairs[k];
       else if (w[k] === js.timer && w[k + 1] === '(' && w[k + 2] === resolve && w[k + 3] === ',') {
         this.members.set(k, { join: i, end: pairs[k + 1] + 1 });
       }
     }
+  }
+
+  // The inline executor of `new Promise(` at token i: its parameter names and
+  // the token range inside its braced body. Other forms have no such range.
+  executor(i) {
+    const { words: w, pairs } = this;
+    const first = i + 2 + Number(w[i + 2] === 'async');
+    const params = w[first] === 'function' ? first + 1 : first;
+    const open = w[params] === '(';
+    const close = open ? pairs[params] : params;
+    const resolve = open ? w[params + 1] : w[params];
+    const reject = open && w[params + 2] === ',' && identifier.test(w[params + 3]) ? w[params + 3] : undefined;
+    const body = close + (w[close + 1] === '=>' ? 2 : 1);
+    if (w[body] !== '{' || !identifier.test(resolve)) return;
+    return { resolve, reject, first: body + 1, last: pairs[body] };
+  }
+
+  // Look for a settlement call, or a resolver passed directly to a real
+  // call. Timer arguments, nested promises and uncalled helpers cannot prove
+  // that this executor settles through work.
+  settles(first, last, name, depth = 0) {
+    if (depth > config.maxDepth) return false;
+    const { words: w, pairs } = this;
+    for (let k = first; k < last; k++) {
+      const fn = this.definitions.get(k);
+      if (fn) { k = fn.end; continue; }
+      if (w[k] === 'new' && w[k + 1] === 'Promise' && w[k + 2] === '(') {
+        k = pairs[k + 2];
+        continue;
+      }
+      if (Object.hasOwn(js.pauseArgs, w[k]) && w[k + 1] === '(') {
+        k = pairs[k + 1];
+        continue;
+      }
+      if (w[k] === name && w[k - 1] !== '.' && w[k - 1] !== '?.' && w[k + 1] === '(') return true;
+      if (w[k] !== '(' || !(pairs[k] > k)) continue;
+      // Parameter lists are not calls. Skip shadowed callback bodies.
+      const close = pairs[k];
+      if (w[close + 1] === '=>') {
+        const helper = this.definitions.get(close + 1);
+        if (helper) { k = helper.end; continue; }
+        if (this.parts(k).some(([a]) => w[a] === name)) {
+          k = w[close + 2] === '{' ? pairs[close + 2] : this.ends[close + 2];
+        } else k = close + 1;
+        continue;
+      }
+      const callee = w[k - 1];
+      if (!identifier.test(callee) && callee !== ')') continue;
+      for (const [a, b] of this.parts(k)) {
+        if ((b === a + 1 && w[a] === name) || this.settles(a, b, name, depth + 1)) return true;
+      }
+      k = close;
+    }
+    return false;
+  }
+
+  // Only rejecting timers beside a non-timer settlement limit real work.
+  limits(i) {
+    const { words: w, pairs } = this;
+    const executor = this.executor(i);
+    if (!executor?.reject) return;
+    const { resolve, reject, first, last } = executor;
+    const timers = new Set();
+    for (let k = first; k < last; k++) {
+      if (w[k] === js.timer && w[k + 1] === '(' && pairs[k + 1] > k) {
+        const [a, b] = this.parts(k + 1)[0] ?? [k, k];
+        const direct = b === a + 1 && w[a] === reject;
+        if ((direct || this.settles(a, b, reject)) && !w.slice(a, b).includes(resolve)) timers.add(k);
+        k = pairs[k + 1];
+      }
+    }
+    return this.settles(first, last, resolve) ? timers : undefined;
   }
 
   define(index) {
@@ -583,7 +652,7 @@ export class ScriptReader {
       const resolve = executor ? w[executor.parameters[0]?.[0]] : w[w[params] === '(' ? params + 1 : params];
       const promise = { resolve };
       if (executor) this.invoke(executor, [], { ...context, promise });
-      return { end: this.pairs[i + 1], promise };
+      return { end: this.pairs[i + 1], promise, limits: this.limits(i) };
     }
     if (w[i + 1] !== '.' || w[i + 3] !== '(') return;
     const end = this.pairs[i + 3];
@@ -729,6 +798,7 @@ export class ScriptReader {
     const duration = !range && name === js.timer ? 0 : this.number(range, context.values);
     const type = name === js.interval ? 'interval' : 'pause';
     let { count, loop, limit, branch } = context;
+    limit ||= context.limits?.has(i);
     if (processTimer) {
       // Sibling callbacks are scheduled together; nested callbacks start
       // after their enclosing timer, using that timer's branch as parent.
