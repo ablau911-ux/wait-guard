@@ -325,7 +325,9 @@ check('PauseOfUnknownLength: a clock test joined with OR can outlast the clock',
 check('ShortPause: a counting loop on the clock for 2 s', js('let n = 0; const t = Date.now() + 2000; while (Date.now() < t) { n++ }'), 'pass', 'ShortPause');
 // a loop that awaits real work keeps the deadline-loop rules it had before (these must pass on the old code too)
 check('a loop that awaits real work each round is not a busy wait', js('const t = Date.now() + 60000; while (Date.now() < t) { await work(); }'), 'pass');
-check('PauseInLoop: a deadline loop that awaits work and sleeps 1 s each round', js('const t = Date.now() + 20000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'block', 'PauseInLoop');
+// #130 (2026-12-20 08:12 IST): a constant 20 s deadline bounds this loop at 21 s (deadline + one 1 s pause), under the 30 s wall, so it passes; the 60 s twin below still blocks.
+check('ShortPause: a 20 s deadline loop that awaits work and sleeps 1 s each round waits at most 21 s (#130)', js('const t = Date.now() + 20000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
+check('PauseInLoop: a 60 s deadline loop that awaits work and sleeps 1 s each round (#130)', js('const t = Date.now() + 60000; while (Date.now() < t) { await work(); await sleep(1000); }'), 'block', 'PauseInLoop');
 check('ShortPause: 20 rounds of work and a 1 s pause is 20 s', js('for (let i = 0; i < 20; i++) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
 check('a counted loop to a million is not a busy wait', js('let n = 0; for (let i = 0; i < 1e6; i++) { n++ }'), 'pass');
 
