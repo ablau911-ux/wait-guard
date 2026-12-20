@@ -1,0 +1,79 @@
+// Synthetic events only: none of the command or script text below is executed.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config } from './src/HookEvent.mjs';
+
+const root = new URL('.', import.meta.url);
+const hook = new URL('wait-guard.mjs', root);
+const now = 1800000000000;
+function call(dir, event, at = now, args = []) {
+  const result = spawnSync(process.execPath, [fileURLToPath(hook), ...args], {
+    input: JSON.stringify(event), encoding: 'utf8',
+    env: { ...process.env, WAIT_GUARD_STATE_DIR: dir, WAIT_GUARD_NOW: String(at) },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  return result.stdout ? JSON.parse(result.stdout) : undefined;
+}
+const state = () => mkdtempSync(join(tmpdir(), 'wg-review-'));
+const pre = (tool_name, tool_input, extra = {}) => ({
+  hook_event_name: 'PreToolUse', tool_name, tool_input, session_id: 'review', ...extra,
+});
+
+test('#173 Poll explains tracking limits after REPL launches five agents', () => {
+  const dir = state();
+  const event = pre('REPL', { code: 'await Promise.all([1,2,3,4,5].map(i => tools.Agent({prompt: String(i), run_in_background: true})))' }, { tool_use_id: 'launch' });
+  assert.equal(call(dir, event), undefined);
+  call(dir, { ...event, hook_event_name: 'PostToolUse', tool_response: Array.from({ length: 5 }, () => ({ status: 'async_launched' })) }, now + 100);
+  call(dir, { hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: 'review', tool_response: '(no pending events)' }, now + 200);
+  const reason = call(dir, pre('Poll', {}), now + 4000).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /PollWithNothingRunning/);
+  assert.match(reason, /cannot establish/);
+  assert.match(reason, /agents.*end the turn/i);
+});
+
+test('#173 direct Agent calls are untracked and receive honest Poll guidance', () => {
+  const dir = state();
+  call(dir, pre('Agent', { prompt: 'work', run_in_background: true }));
+  const reason = call(dir, pre('Poll', {}), now + 4000).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /cannot establish/);
+});
+
+const installation = readFileSync(new URL('docs/INSTALLATION.md', root), 'utf8');
+const claude = JSON.parse(/```json\s*([\s\S]*?)```/.exec(installation)[1]).hooks;
+test('#138 documented Claude matchers cover all configured doors and Poll delivery', () => {
+  const names = [config.pollTool, config.scriptTool, ...config.shellTools, ...Object.keys(config.doors), ...config.pollSources.map(prefix => prefix + 'example')];
+  for (const phase of ['PreToolUse', ...config.endEvents]) {
+    for (const name of names) assert.ok(claude[phase].some(entry => new RegExp('^(?:' + entry.matcher + ')$').test(name)), phase + ': ' + name);
+  }
+  assert.ok(claude[config.promptEvent]?.length);
+});
+
+test('#105 prompt emits empty output, resets only its session; Codex stays stateless', () => {
+  const dir = state();
+  const pause = pre('Bash', { command: 'sleep 25' });
+  assert.equal(call(dir, pause), undefined);
+  assert.equal(call(dir, { ...pause, session_id: 'other' }), undefined);
+  assert.equal(call(dir, { hook_event_name: config.promptEvent, session_id: 'review' }, now + 25000), undefined);
+  assert.equal(call(dir, pause, now + 30000), undefined);
+  assert.equal(call(dir, { ...pause, session_id: 'other' }, now + 30000).hookSpecificOutput.permissionDecision, 'deny');
+  const codexDir = state();
+  assert.equal(call(codexDir, pause, now, ['--codex']), undefined);
+  assert.equal(call(codexDir, pause, now + 30000, ['--codex']), undefined);
+  assert.equal(call(codexDir, { hook_event_name: config.promptEvent, session_id: 'review' }, now, ['--codex']), undefined);
+  assert.deepEqual(readdirSync(codexDir), []);
+});
+
+test('ordinary sleep help and version queries pass without hiding a real pause', () => {
+  for (const command of ['sleep --help', 'sleep --version', 'sleep 60 --help', 'busybox sleep --help', 'timeout 60 sleep --help']) {
+    assert.equal(call(state(), pre('Bash', { command })), undefined, command);
+  }
+  for (const command of ['sleep 60; sleep --help', 'sleep --help; sleep 60']) {
+    assert.equal(call(state(), pre('Bash', { command })).hookSpecificOutput.permissionDecision, 'deny', command);
+  }
+});

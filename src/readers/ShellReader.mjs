@@ -1043,6 +1043,7 @@ export class ShellReader {
       if (asyncPause.test(name) && !awaitedPause.test(args.slice(1).join(' '))) return;
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
+      if (Object.hasOwn(shell.pauseQueries, name) && args.some(arg => shell.pauseQueries[name].includes(arg))) return;
       if (context.powershell) {
         for (const [index, arg] of args.entries()) {
           const colon = arg.indexOf(':');

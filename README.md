@@ -46,6 +46,7 @@ The default foreground pause threshold is 30 seconds. The interval threshold is 
 
 Known limits accepted on 2026-12-20 (numbers are tracker tickets):
 
+- Background agents, whether launched directly or inside a REPL script, are not tracked as running calls for Poll. The guard cannot establish that such a Poll has a result to collect; end the turn to receive agent completion events. The Poll denial describes this tracking limit rather than claiming that no work is running (#173). Tracking arbitrary tasks returned by scripts would add state and completion rules without evidence that Poll is needed for those results.
 - A pause of unknown length found inside a script **file** that a command runs (a loop of unknown rounds, a timer of unknown length) is noted and passes. Static reading cannot tell which branch of a real script runs, and real product scripts and server starts were being denied. The same shapes written inline stay blocked, a known long pause inside a file stays blocked, and the after-call clock still reports a long run (#168).
 - A known interval of 5 seconds or more inside a script file is still blocked, so a server with such a refresh timer can be denied (#168).
 - A tool reached through a computed name inside a script loop can be blocked as a pause loop (#163).
