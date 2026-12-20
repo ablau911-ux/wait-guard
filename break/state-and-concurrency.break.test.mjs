@@ -279,8 +279,15 @@ for (const [lab, resp] of [['null', null], ['string', 'done'], ['array', [1, 2]]
   expect('H03 Polls (allowed and denied) write nothing', 'state_poison', 'medium', JSON.stringify(snap(d)) === JSON.stringify(before) && !existsSync(join(d, 'nope')), true, 'a Poll only reads'); }
 { const d = newDir(); const before = JSON.stringify(snap(d)); call(S(who(), 'a', 'await sleep(60000)'), at(0, d)); call(S(who(), 'a', 'while (1) { await sleep(1000) }'), at(0, d));
   expect('H04 denied REPLs write nothing', 'state_poison', 'medium', JSON.stringify(snap(d)) === before, true, 'a denied script is not recorded'); }
-{ const d = newDir(); call(post('Bash', { session_id: uid('b'), tool_input: { command: 'ls' } }), at(0, d)); call(post('Poll', { session_id: uid('b') }), at(0, d)); call(post('Read', { session_id: uid('b') }), at(0, d));
-  expect('H05 PostToolUse of Bash, Poll and Read write nothing', 'state_poison', 'medium', files(d).length, 0, 'only REPL ends are recorded'); }
+// #53 tracks REPL and MCP calls. #49–#52 and #117 record delivery on Poll.
+{ const d = newDir(); const w = who();
+  call(post('Bash', { ...w, tool_input: { command: 'ls' } }), at(0, d));
+  const empty = files(d).length === 0;
+  call(C(w, 'delivery'), at(0, d));
+  const collected = files(d).length === 1 && JSON.stringify(lines(logOf(d))) === JSON.stringify([rec('COLLECT', 'delivery', T0)]);
+  const before = JSON.stringify(snap(d));
+  call(post('Read', w), at(0, d));
+  expect('H05 only Poll records delivery', 'state_poison', 'medium', empty && collected && JSON.stringify(snap(d)) === before, true, 'Bash and Read write nothing and Poll writes one COLLECT'); }
 { const d = newDir(); const w = who(); let sizes = []; for (let i = 0; i < 5; i++) { call(S(w, 'id' + i), at(i, d)); call(E(w, 'id' + i), at(i + 1, d)); sizes.push(statSync(join(d, files(d)[0])).size); }
   const steps = sizes.slice(1).map((s, i) => s - sizes[i]); expect('H06 every START plus END adds the same small amount, one file only', 'runaway', 'low', files(d).length + '|' + new Set(steps).size + '|max step <= 130:' + (Math.max(...steps) <= 130), '1|1|max step <= 130:true', 'growth per script is constant and small'); }
 { question('H07 growth without end', 'a 1,000,000-line log (' + (bytes14 / 1e6).toFixed(1) + ' MB) made a Poll take ' + ms14 + ' ms; every REPL adds 2 lines (about 80 bytes) forever, and every caller (every subagent) leaves its own file', 'The spec forbids deleting or rewriting, so the log and the file count only grow, and a Poll reads the whole log. Fine for one session (thousands of scripts = under 1 MB). My view: accept; if the owner wants a bound, the OS temp cleaner is the only safe one, or a daily new log file per caller written by the START only (no delete).'); }
