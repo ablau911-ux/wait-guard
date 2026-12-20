@@ -117,6 +117,7 @@ export class ScriptReader {
     this.workSeen = 0;
     this.bareSeen = 0;
     this.heartbeatSteps = config.maxHelperSteps;
+    this.hung = undefined;
     try {
       this.collect();
       this.walk(0, this.words.length, { count: 1, loop: false, values: this.constants });
@@ -880,6 +881,7 @@ export class ScriptReader {
   promise(i, context) {
     const w = this.words;
     if (w[i - 1] === 'new' && w[i + 1] === '(' && this.isAwaited(i - 1, context)) {
+      if (this.unsettled().has(i)) this.never(i - 1, this.pairs[i + 1] + 1, context);
       const executor = this.functions.get(w[i + 2]);
       const first = i + 2;
       const params = w[first] === 'function' ? first + 1 : first;
@@ -891,6 +893,9 @@ export class ScriptReader {
     if (w[i + 1] !== '.' || w[i + 3] !== '(') return;
     const end = this.pairs[i + 3];
     const awaited = this.isAwaited(i, context);
+    if (awaited && js.emptyHangs.includes(w[i + 2]) && w[i + 4] === '[' && w[i + 5] === ']' && end === i + 6) {
+      this.never(i, end + 1, context);
+    }
     if (js.parallel.includes(w[i + 2])) return { end, awaited };
     if (!js.race.includes(w[i + 2])) return;
     let limit = context.limit;
@@ -898,6 +903,115 @@ export class ScriptReader {
       limit ||= this.parts(i + 4).some(([a, b]) => this.timers[a] === this.timers[b]);
     }
     return { end, awaited, limit };
+  }
+
+  // An awaited promise that nothing can settle holds the script until its time
+  // limit. It enters the belt as a pause that never ends, which the
+  // unknown-length station blocks.
+  never(start, end, context) {
+    const { count, loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, ms: NaN, text: this.text(start, end) });
+  }
+
+  // The positions of the `new Promise(` calls whose inline executor can never
+  // settle: it has no parameter, or each parameter, and each name it is copied
+  // to with `name = param`, is neither called nor passed on anywhere in the
+  // script. That needs the whole script, so one scan answers every promise.
+  unsettled() {
+    if (this.hung) return this.hung;
+    const { words: w } = this;
+    const throws = new Uint32Array(w.length + 1);
+    for (let i = 0; i < w.length; i++) throws[i + 1] = throws[i] + Number(w[i] === 'throw' || w[i] === 'arguments');
+    const executors = [], inert = new Set(), names = new Set();
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] !== 'Promise' || w[i - 1] !== 'new' || w[i + 1] !== '(') continue;
+      const params = this.executorParams(i + 1, throws);
+      if (!params) continue;
+      executors.push({ at: i, params });
+      for (const param of params) {
+        inert.add(param);
+        names.add(w[param]);
+      }
+    }
+    // A copy neither calls nor passes the parameter. Anything after the
+    // copied name, such as a call or an operator, is a use.
+    const copies = new Map(), targets = new Set();
+    for (let i = 0; i < w.length; i++) {
+      if (w[i + 1] !== '=' || w[i + 2] === '=' || w[i - 1] === '.' || !identifier.test(w[i]) || !names.has(w[i + 2])) continue;
+      const next = w[i + 3];
+      if (next !== undefined && !this.breaks.has(i + 3) && ![';', ')', ',', '}', ']'].includes(next)) continue;
+      inert.add(i + 2);
+      targets.add(w[i]);
+      if (!copies.has(w[i + 2])) copies.set(w[i + 2], new Set());
+      copies.get(w[i + 2]).add(w[i]);
+    }
+    // Any other mention of these names counts as a use. A declaration or an
+    // assignment target only stores a value.
+    const used = new Set();
+    let declaring = false;
+    for (let i = 0; i < w.length; i++) {
+      const word = w[i];
+      if (js.declarations.includes(word)) {
+        declaring = true;
+        continue;
+      }
+      const declared = declaring && identifier.test(word);
+      if (declaring && word !== ',') declaring = declared && w[i + 1] === ',';
+      if (declared || inert.has(i) || used.has(word) || !(names.has(word) || targets.has(word))) continue;
+      if (w[i + 1] === '=' && w[i + 2] !== '=' && w[i - 1] !== '.') continue;
+      used.add(word);
+    }
+    const settles = new Map();
+    const canSettle = name => {
+      if (!settles.has(name)) {
+        settles.set(name, used.has(name) || [...(copies.get(name) ?? [])].some(copy => used.has(copy)));
+      }
+      return settles.get(name);
+    };
+    this.hung = new Set();
+    for (const { at, params } of executors) {
+      if (!params.some(param => canSettle(w[param]))) this.hung.add(at);
+    }
+    return this.hung;
+  }
+
+  // The parameter positions of the plain inline function given to
+  // `new Promise(`. Any other executor, and any body that can throw (a throw
+  // rejects the promise at once), is left unread.
+  executorParams(open, throws) {
+    const { words: w, pairs } = this;
+    const arg = this.parts(open)[0];
+    if (!arg) return;
+    let [a, end] = arg;
+    if (w[a] === 'async') a++;
+    let list, body, params;
+    if (w[a] === 'function') {
+      a++;
+      if (w[a] !== '(') a++;
+      list = a;
+      body = pairs[a] + 1;
+      if (w[a] !== '(' || w[body] !== '{') return;
+    } else if (w[a] === '(' && w[pairs[a] + 1] === '=>') {
+      list = a;
+      body = pairs[a] + 2;
+    } else if (identifier.test(w[a]) && w[a + 1] === '=>') {
+      params = [a];
+      body = a + 2;
+    } else {
+      return;
+    }
+    if (list !== undefined) {
+      if (!(pairs[list] > list)) return;
+      params = [];
+      for (const [x, y] of this.parts(list)) {
+        if (y !== x + 1 || !identifier.test(w[x])) return;
+        params.push(x);
+      }
+    }
+    const braced = w[body] === '{';
+    if (braced && pairs[body] !== end - 1) return;
+    if (throws[braced ? end - 1 : end] > throws[braced ? body + 1 : body]) return;
+    return params;
   }
 
   iteration(i, context) {

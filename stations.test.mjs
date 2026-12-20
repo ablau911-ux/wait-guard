@@ -126,6 +126,8 @@ check('float budget: a loop larger than the budget with a zero-length pause pass
 
 check('interval controlling awaited work loop is not a heartbeat', js('let pending = true; setInterval(() => { pending = false; }, 60000); while (pending) await fetchStatus();'), 'block', 'LongInterval');
 
+check('executor arguments can resolve', js('await new Promise(function(r) { arguments[0](); });'), 'pass');
+
 // ---- the net: no sign, no work
 uncaught('net: git status', sh('git status'));
 uncaught('net: npm test', sh('npm test'));
@@ -984,6 +986,38 @@ noNote('a commit message that names noted commands gets no note', sh('git commit
 check('bare Task.Delay returns immediately', ps('[Task]::Delay(60000)'), 'pass');
 check('redirected cat finishes', sh('timeout 60 cat < notes.txt'), 'pass');
 check('piped yes finishes', sh('timeout 60 yes | head -n 3'), 'pass');
+
+// Issue #84: an awaited promise that nothing can settle holds the script to its time limit.
+const hang = 'PauseOfUnknownLength';
+check('never settles: executor with no parameters', js('await new Promise(() => {})'), 'block', hang);
+check('never settles: function executor with no parameters', js('await new Promise(function () {})'), 'block', hang);
+check('never settles: async executor with no parameters', js('await new Promise(async () => { await work(); })'), 'block', hang);
+check('never settles: single parameter never used', js('await new Promise(r => {})'), 'block', hang);
+check('never settles: resolve and reject never used', js('await new Promise((resolve, reject) => { log(1); })'), 'block', hang);
+check('never settles: stored promise awaited later', js('const p = new Promise(() => {}); log(1); await p'), 'block', hang);
+check('never settles: resolve kept in a variable and never called', js('let res; const p = new Promise(r => res = r); await p'), 'block', hang);
+check('never settles: both resolvers kept and never called', js('let resolve, reject; const p = new Promise((a, b) => { resolve = a; reject = b; }); await p'), 'block', hang);
+check('never settles: returned by a helper', js('const never = () => new Promise(() => {}); await never()'), 'block', hang);
+check('never settles: inside an awaited Promise.all', js('await Promise.all([work(), new Promise(() => {})])'), 'block', hang);
+check('never settles: in a loop', js('while (!done()) { await new Promise(() => {}); }'), 'block');
+check('never settles: Promise.race of an empty array', js('await Promise.race([])'), 'block', hang);
+check('never settles: Promise.race of an empty array, spaced', js('await Promise.race( [ ] )'), 'block', hang);
+{
+  const r = plain(js('await new Promise(() => {})'));
+  if (r.status === 0 && r.stdout.includes('"deny"') && r.stdout.includes('[station: PauseOfUnknownLength] pause length is unknown')) passed++; else fail('never settles: deny reason names the station', r.stdout.slice(0, 160));
+}
+check('settles: a timer resolves it', js('await new Promise(r => setTimeout(r, 2000))'), 'pass', 'ShortPause');
+check('settles: an event gets resolve', js("const p = new Promise(r => { emitter.once('done', r) }); await p"), 'pass');
+check('settles: resolve kept in a variable and called elsewhere', js("let res; const p = new Promise(r => res = r); child.on('exit', () => res()); await p"), 'pass');
+check('settles: resolve called at once', js('await new Promise(r => r())'), 'pass');
+check('settles: reject called', js("await new Promise((resolve, reject) => { reject(new Error('x')); })"), 'pass');
+check('settles: executor that throws rejects at once', js("await new Promise(() => { throw new Error('x'); })"), 'pass');
+check('never settles but not awaited', js('const p = new Promise(() => {}); log(p)'), 'pass');
+check('Promise.all of an empty array settles at once', js('await Promise.all([])'), 'pass');
+check('Promise.any of an empty array rejects at once', js('await Promise.any([])'), 'pass');
+check('Promise.race with a member that can finish', js('await Promise.race([work()])'), 'pass');
+check('a quoted never-settling promise is only a mention', js("await write('a.js', 'await new Promise(() => {})')"), 'pass', 'MentionOnly');
+
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));
