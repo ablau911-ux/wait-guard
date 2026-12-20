@@ -18,7 +18,7 @@
   "prefixChars": 36,
   "hashChars": 16,
   "recordFields": 3,
-  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE" },
+  "records": { "script": "START", "script-end": "END", "tool-start": "TOOL_START", "tool-end": "TOOL_END", "poll-end": "COLLECT", "dispatch": "DISPATCH", "settle": "SETTLE", "job-start": "JOB_START", "job-end": "JOB_END" },
   "replAsync": {
     "dispatched": "^\\s*\\(dispatched #(\\d{1,12})\\)\\s*$",
     "event": "<event\\b[^<>]{0,512}>",
@@ -55,7 +55,12 @@
     "mcp__synapse__shell": {
       "field": "command", "args": "args", "kind": "shell",
       "background": { "operation": "start", "execution_mode": "durable" },
-      "ignore": { "operation": ["status", "cancel"] }
+      "ignore": { "operation": ["status", "cancel"] },
+      "job": {
+        "operation": "operation", "default": "run", "starts": ["start", "run"], "poll": "status", "id": "job_id",
+        "record": "job", "state": "status",
+        "ended": ["ok", "exit_nonzero", "cancelled", "timed_out"]
+      }
     },
     "mcp__ide__executeCode": { "field": "code", "kind": "inline", "interpreter": "python" },
     "mcp__synapse__browser_wait": {

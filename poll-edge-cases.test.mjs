@@ -18,6 +18,19 @@ const receipt = (id, response) => source('REPL', id, 'PostToolUse', { tool_respo
 const pollResult = (id, content) => source('Poll', id, 'PostToolUse', { tool_response: { content } });
 const running = '<event nonce="n" kind="repl-status" at="2026-12-19T22:00:01.000Z" pending="1">no output yet — 1 eval pending: #7 running for 0s</event>';
 const settled = number => '<event nonce="n" kind="repl-eval" at="2026-12-19T22:00:02.000Z" eval="' + number + '" ms="1400" status="settled">\n<result>{ ok: true }</result>\n</event>';
+// Synapse durable jobs (issue #35). The reply shape was read from real Synapse sessions: JSON text with the job under
+// <operation>.job, whose status is running, ok, exit_nonzero, cancelled or timed_out. A status read is a Poll of the job.
+const synapse = 'mcp__synapse__shell';
+const jobReply = (operation, id, status, tail = '') =>
+  JSON.stringify({ operation, [operation]: { job: { job_id: id, status }, stdout_tail: tail } });
+const jobInput = (operation, id) =>
+  ({ operation, job_id: id, ...(operation === 'start' ? { command: 'sleep', args: ['300'] } : {}) });
+const jobCall = (operation, id = 'j1', extra = {}) =>
+  source(synapse, operation + id, 'PreToolUse', { tool_input: jobInput(operation, id), ...extra });
+const jobDone = (operation, id = 'j1', status = 'running', extra = {}) =>
+  source(synapse, operation + id, 'PostToolUse', { tool_input: jobInput(operation, id), tool_response: jobReply(operation, id, status), ...extra });
+// A job that runs: its start call, then the reply that says it runs.
+const jobRuns = (id = 'j1', extra = {}) => [[jobCall('start', id, extra), 0, 'allow'], [jobDone('start', id, 'running', extra), 200, 'allow']];
 const cases = [
   // Issue #49: an early Poll must not consume a result that settles afterward. Only an async script has such a
   // result: it reaches the agent in the Poll result that names its settle, and an early Poll names none.
@@ -81,6 +94,58 @@ const cases = [
   ['blocked Serena shell cannot open Poll', [[source('mcp__serena__execute_shell_command', 'a', 'PreToolUse', { tool_input: { command: 'sleep 45' } }), 0, 'deny'], [poll(), 100, 'deny']]],
   ['missing tool id pairs by legacy no-id key', [[source('mcp__serena__find_symbol', undefined), 0, 'allow'], [source('mcp__serena__find_symbol', undefined, 'PostToolUse'), 10000, 'allow'], [poll(), 10100, 'allow']]],
   ['large result does not change eligibility', [[source('mcp__gitea__get_issue', 'a'), 0, 'allow'], [source('mcp__gitea__get_issue', 'a', 'PostToolUse', { tool_response: 'x'.repeat(700000) }), 10000, 'allow'], [poll(), 10100, 'allow']]],
+  // Issue #35: a status read of a Synapse durable job is a Poll of the job it names. The reply that starts a job writes its
+  // start row; a status reply that shows it ended writes its end row, and that reply is its delivery. A status read is
+  // denied only when this caller's log has the end of that job and no later start of the same id. A job this caller
+  // has no record of passes (fail open). A status read that names no job is no Poll. Cancel is no Poll. A Poll never
+  // sees a job.
+  ['synapse job: start, then a status read is allowed', [...jobRuns(), [jobCall('status'), 10000, 'allow']]],
+  ['synapse job: three status reads while the job runs are allowed', [...jobRuns(), [jobCall('status'), 10000, 'allow'], [jobDone('status', 'j1', 'running'), 10100, 'allow'], [jobCall('status'), 20000, 'allow'], [jobDone('status', 'j1', 'running'), 20100, 'allow'], [jobCall('status'), 30000, 'allow']]],
+  ['synapse job: a status read after the finished reply is a wait, at once and later', [...jobRuns(), [jobCall('status'), 10000, 'allow'], [jobDone('status', 'j1', 'ok'), 10100, 'allow'], [jobCall('status'), 10600, 'deny'], [jobCall('status'), 600000, 'deny']]],
+  ['synapse job: a status read of an unknown job passes (fail open)', [[jobCall('status'), 0, 'allow']]],
+  ['synapse job: a status read that names no job is no Poll', [[source(synapse, 'n1', 'PreToolUse', { tool_input: { operation: 'status' } }), 0, 'allow'], ...jobRuns(), [jobDone('status', 'j1', 'ok'), 5000, 'allow'], [source(synapse, 'n2', 'PreToolUse', { tool_input: { operation: 'status' } }), 10000, 'allow']]],
+  ["synapse job: another agent's job is unknown to this agent, and passes until this agent saw it end", [...jobRuns('j1', { agent_id: 'one' }), [jobCall('status', 'j1', { agent_id: 'two' }), 10000, 'allow'], [jobDone('status', 'j1', 'ok', { agent_id: 'two' }), 10100, 'allow'], [jobCall('status', 'j1', { agent_id: 'two' }), 20000, 'deny'], [jobCall('status', 'j1', { agent_id: 'one' }), 20100, 'allow']]],
+  ["synapse job: another transcript's job is unknown to this transcript, and passes until this transcript saw it end", [...jobRuns('j1', { transcript_path: 'one' }), [jobCall('status', 'j1', { transcript_path: 'two' }), 10000, 'allow'], [jobDone('status', 'j1', 'ok', { transcript_path: 'two' }), 10100, 'allow'], [jobCall('status', 'j1', { transcript_path: 'two' }), 20000, 'deny'], [jobCall('status', 'j1', { transcript_path: 'one' }), 20100, 'allow']]],
+  ...['ok', 'exit_nonzero', 'cancelled', 'timed_out'].map(state => ['synapse job: the status ' + state + ' ends the job', [...jobRuns(), [jobDone('status', 'j1', state), 10000, 'allow'], [jobCall('status'), 20000, 'deny']]]),
+  ...[text => text, text => ({ content: [{ type: 'text', text }] }), text => JSON.parse(text)].map((shape, n) => ['synapse job: reply shape ' + n + ' (text, content blocks, object) starts and ends the job', [
+    [jobCall('start'), 0, 'allow'],
+    [jobDone('start', 'j1', 'running', { tool_response: shape(jobReply('start', 'j1', 'running')) }), 200, 'allow'],
+    [jobCall('status'), 10000, 'allow'],
+    [jobDone('status', 'j1', 'ok', { tool_response: shape(jobReply('status', 'j1', 'ok')) }), 10100, 'allow'],
+    [jobCall('status'), 20000, 'deny']]]),
+  ['synapse job: cancel is no Poll, with no job and after the end', [[jobCall('cancel'), 0, 'allow'], ...jobRuns(), [jobDone('status', 'j1', 'ok'), 5000, 'allow'], [jobCall('cancel'), 6000, 'allow'], [jobCall('status'), 7000, 'deny']]],
+  ['synapse job: the id in the start reply names a job the call did not name', [
+    [source(synapse, 's1', 'PreToolUse', { tool_input: { operation: 'start', command: 'sleep', args: ['300'] } }), 0, 'allow'],
+    [source(synapse, 's1', 'PostToolUse', { tool_input: { operation: 'start', command: 'sleep', args: ['300'] }, tool_response: jobReply('start', 'gen-7', 'running') }), 200, 'allow'],
+    [jobCall('status', 'gen-7'), 10000, 'allow'],
+    [jobDone('status', 'gen-7', 'ok'), 10100, 'allow'],
+    [jobCall('status', 'gen-7'), 20000, 'deny']]],
+  ['synapse job: a durable run is a job like a start', [
+    [source(synapse, 'r1', 'PreToolUse', { tool_input: { operation: 'run', command: 'sleep', args: ['300'], execution_mode: 'durable' } }), 0, 'allow'],
+    [source(synapse, 'r1', 'PostToolUse', { tool_input: { operation: 'run', command: 'sleep', args: ['300'], execution_mode: 'durable' }, tool_response: jobReply('run', 'r-1', 'running') }), 200, 'allow'],
+    [jobCall('status', 'r-1'), 10000, 'allow'],
+    [jobDone('status', 'r-1', 'ok'), 10100, 'allow'],
+    [jobCall('status', 'r-1'), 20000, 'deny']]],
+  ['synapse job: a durable run with no operation named (the default run) is a job', [
+    [source(synapse, 'r3', 'PreToolUse', { tool_input: { command: 'sleep', args: ['300'], execution_mode: 'durable' } }), 0, 'allow'],
+    [source(synapse, 'r3', 'PostToolUse', { tool_input: { command: 'sleep', args: ['300'], execution_mode: 'durable' }, tool_response: jobReply('run', 'r-3', 'running') }), 200, 'allow'],
+    [jobCall('status', 'r-3'), 10000, 'allow'],
+    [jobDone('status', 'r-3', 'ok'), 10100, 'allow'],
+    [jobCall('status', 'r-3'), 20000, 'deny']]],
+  ['synapse job: an inline run that already ended leaves no row, so a status read of it passes', [
+    [source(synapse, 'r2', 'PostToolUse', { tool_input: { operation: 'run', command: 'git', args: ['status'] }, tool_response: jobReply('run', 'r-2', 'ok') }), 0, 'allow'],
+    [jobCall('status', 'r-2'), 10000, 'allow']]],
+  ['synapse job: a failed start leaves no row, so a status read passes', [[jobCall('start'), 0, 'allow'], [jobDone('start', 'j1', 'running', { hook_event_name: 'PostToolUseFailure', tool_response: 'act_run_shell job_id must not be a Windows reserved device name' }), 200, 'allow'], [jobCall('status'), 10000, 'allow']]],
+  ['synapse job: a start reply that already shows the job ended leaves no row, so a status read passes (its output is still to read)', [[jobCall('start'), 0, 'allow'], [jobDone('start', 'j1', 'ok'), 200, 'allow'], [jobCall('status'), 10000, 'allow']]],
+  ['synapse job: the same id started again after its end runs again', [...jobRuns(), [jobDone('status', 'j1', 'ok'), 5000, 'allow'], [jobCall('status'), 6000, 'deny'], [jobCall('start'), 20000, 'allow'], [jobDone('start', 'j1', 'running'), 20200, 'allow'], [jobCall('status'), 30000, 'allow'], [jobDone('status', 'j1', 'ok'), 30100, 'allow'], [jobCall('status'), 40000, 'deny']]],
+  ['synapse job: job A ended, job B running: a status read of A is a wait and of B is allowed', [...jobRuns('j1'), [jobCall('start', 'j2'), 1000, 'allow'], [jobDone('start', 'j2', 'running'), 1200, 'allow'], [jobDone('status', 'j1', 'ok'), 10000, 'allow'], [jobCall('status', 'j1'), 10100, 'deny'], [jobCall('status', 'j2'), 10200, 'allow'], [jobDone('status', 'j2', 'ok'), 10300, 'allow'], [jobCall('status', 'j2'), 20000, 'deny'], [jobCall('status', 'j1'), 20100, 'deny']]],
+  ['synapse job: the end of one job does not end another running job', [...jobRuns(), [jobDone('status', 'other', 'ok'), 10000, 'allow'], [jobCall('status'), 10100, 'allow'], [jobCall('status', 'other'), 10200, 'deny']]],
+  ['synapse job: a status reply in plain text leaves the job running', [...jobRuns(), [jobDone('status', 'j1', 'ok', { tool_response: 'act_run_shell job status could not be read: status open failed' }), 10000, 'allow'], [jobCall('status'), 10100, 'allow']]],
+  ['synapse job: output that looks like a finished job does not end a running one', [...jobRuns(), [jobDone('status', 'j1', 'running', { tool_response: jobReply('status', 'j1', 'running', jobReply('status', 'j1', 'ok')) }), 10000, 'allow'], [jobCall('status'), 10100, 'allow']]],
+  ['synapse job: a job that never ends has no age limit (fail open)', [...jobRuns(), [jobCall('status'), max - 1000, 'allow'], [jobCall('status'), max + 1000, 'allow']]],
+  ['synapse job: a Poll does not see a running job', [...jobRuns(), [poll(), 10000, 'deny']]],
+  ['synapse job: a running script does not hide the end of a job', [...jobRuns(), [source('REPL', 'a'), 300, 'allow'], [jobDone('status', 'j1', 'ok'), 5000, 'allow'], [jobCall('status'), 10000, 'deny']]],
+  ['synapse job: a 700 KB status reply still ends the job', [...jobRuns(), [jobDone('status', 'j1', 'ok', { tool_response: jobReply('status', 'j1', 'ok', 'x'.repeat(700000)) }), 10000, 'allow'], [jobCall('status'), 20000, 'deny']]],
   ['REPL still tracked', [[source('REPL', 'a', 'PreToolUse', { tool_input: { code: 'log(1)' } }), 0, 'allow'], [poll(), 5000, 'allow']]],
 ];
 let count = 0;

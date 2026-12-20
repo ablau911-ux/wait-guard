@@ -2,6 +2,9 @@ import { config } from '../HookEvent.mjs';
 
 export class PollWithRunningScript {
   check(item) {
+    // A status read of a durable job passes unless this caller already received that job's end.
+    // A job this caller has no record of passes too: the guard cannot know it ended.
+    if (item.job) return item.ended ? undefined : 'pass';
     const { lastStart, lastToolEnd, open, now, undelivered } = item;
     const age = now - undelivered;
     if (age >= -config.pairMs && age <= config.undeliveredMs) return 'pass';

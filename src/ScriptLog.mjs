@@ -4,10 +4,11 @@ import { ScriptLog } from './HookEvent.mjs';
 export class ScriptHistory {
   constructor(event) {
     this.path = event.logPath();
+    this.jobKey = event.jobKey;
   }
 
   read() {
-    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
+    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity, job: Boolean(this.jobKey), ended: false };
     let lastCollect = -Infinity;
     let lastSettled = -Infinity;
     // An async script is dispatched under one id and settled under its eval number.
@@ -35,7 +36,13 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at, tool, collect, dispatch } = row;
+      const { start, id, at, tool, collect, dispatch, job } = row;
+      // A status read of a durable job judges that job's rows alone, and a Poll sees none. The job has ended
+      // when its last row is an end: that status reply was its delivery.
+      if (job || this.jobKey) {
+        if (job && id === this.jobKey) state.ended = !start;
+        continue;
+      }
       if (collect) {
         lastCollect = Math.max(lastCollect, at);
         continue;

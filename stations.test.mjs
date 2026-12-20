@@ -280,7 +280,32 @@ check('door synapse shell: sleep with its length as an argument', door(SYSH, { o
 check('door synapse shell: powershell -Command', door(SYSH, { command: 'powershell', args: ['-NoProfile', '-Command', 'Start-Sleep 60'] }), 'block', 'LongPause');
 check('door synapse shell: a durable job is a background job', door(SYSH, { operation: 'start', command: 'sleep', args: ['300'] }), 'pass', 'BackgroundJob');
 uncaught('door synapse shell: plain work', door(SYSH, { operation: 'run', command: 'git', args: ['status'] }));
-uncaught('door synapse shell: asking for a job status', door(SYSH, { operation: 'status', job_id: 'j1' }));
+// Issue #35: a status read of a durable job is a Poll of the job it names; cancel is none; Codex keeps no log, so for it status stays no Poll.
+// A status read is a wait only after this caller received that job's end. A job this caller has no record of passes (fail open).
+check('door synapse shell: a status read of a job this caller has no record of passes (fail open)', door(SYSH, { operation: 'status', job_id: 'j1' }), 'pass', 'PollWithRunningScript');
+uncaught('door synapse shell: a status read that names no job is no Poll', door(SYSH, { operation: 'status' }));
+uncaught('door synapse shell: cancelling a job is no Poll', door(SYSH, { operation: 'cancel', job_id: 'j1' }));
+{
+  const dir = newDir();
+  const call = (hook, operation, sid, id = 'j1', extra = {}) => ({ hook_event_name: hook, tool_name: SYSH, session_id: sid, tool_use_id: 'j-' + operation, tool_input: { operation, job_id: id, ...(operation === 'start' ? { command: 'sleep', args: ['300'] } : {}) }, ...extra });
+  const reply = (operation, status, id = 'j1') => JSON.stringify({ operation, [operation]: { job: { job_id: id, status } } });
+  plain(call('PreToolUse', 'start', 'j-s'), T0, dir);
+  plain(call('PostToolUse', 'start', 'j-s', 'j1', { tool_response: reply('start', 'running') }), T0 + 200, dir);
+  plain(call('PostToolUse', 'start', 'j-s', 'j2', { tool_response: reply('start', 'running', 'j2') }), T0 + 300, dir);
+  check('door synapse shell: a status read while the job runs passes', call('PreToolUse', 'status', 'j-s'), 'pass', 'PollWithRunningScript', T0 + 10000, dir);
+  check('door synapse shell: another caller has no record of that job, so its status read passes (fail open)', call('PreToolUse', 'status', 'j-other'), 'pass', 'PollWithRunningScript', T0 + 10000, dir);
+  check('door synapse shell: a Poll gets nothing from a running job', poll('j-s'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+  plain(call('PostToolUse', 'status', 'j-s', 'j1', { tool_response: reply('status', 'ok') }), T0 + 10100, dir);
+  check('door synapse shell: after the finished reply a status read of that job is a Poll with nothing running', call('PreToolUse', 'status', 'j-s'), 'block', 'PollWithNothingRunning', T0 + 20000, dir);
+  check('door synapse shell: job A ended, job B running: a status read of B passes', call('PreToolUse', 'status', 'j-s', 'j2'), 'pass', 'PollWithRunningScript', T0 + 20000, dir);
+  const real = plain(call('PreToolUse', 'status', 'j-s'), T0 + 20000, dir);
+  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('door synapse shell: the real status read after the end is denied and names its station', real.stdout.slice(0, 120));
+}
+{
+  const r = spawnSync(process.execPath, [HOOK, '--codex', '--explain'], { input: JSON.stringify(door(SYSH, { operation: 'status', job_id: 'j1' })), encoding: 'utf8', timeout: 15000, env: { ...process.env, WAIT_GUARD_STATE_DIR: shared, WAIT_GUARD_NOW: String(T0) } });
+  let j = {}; try { j = JSON.parse(r.stdout); } catch { /* reported below */ }
+  if (r.status === 0 && j.bin === 'pass' && Array.isArray(j.signs) && !j.signs.length && !(j.items || []).length) passed++; else fail('door synapse shell: Codex keeps no log, so a status read stays no Poll', String(r.stdout).slice(0, 120));
+}
 check('door ide: python sleep', door(IDE, { code: 'import time\ntime.sleep(60)' }), 'block', 'LongPause');
 uncaught('door ide: python work', door(IDE, { code: 'df.describe()' }));
 check('door browser wait: a limit of 5 s', door(BW, { operation: 'for_condition', wait: { condition: 'selector', selector: { selector: '#save', timeout_ms: 5000 } } }), 'pass', 'ShortPause');
