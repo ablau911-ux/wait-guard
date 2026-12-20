@@ -38,6 +38,7 @@
   "backgroundTools": ["Bash", "PowerShell"],
   "backgroundValues": [true, "true"],
   "reasons": {
+    "PollWithNothingRunning": "the guard cannot establish a tracked result for this Poll. Background agents are not tracked here; end the turn to receive completion events.",
     "PauseInLoop": {
       "known": "{rounds} rounds × {pause} s = {total} s reaches the {limit} s limit",
       "unknown": "the number of rounds is unknown"
@@ -110,6 +111,7 @@
   "shell": {
     "units": { "us": 0.001, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000 },
     "pauses": ["sleep", "start-sleep", "usleep", "choice", "timeout"],
+    "pauseQueries": { "sleep": ["--help", "--version"] },
     "dotnetPause": "(?:thread\\]::sleep|task\\]::delay)$",
     "asyncPause": "task\\]::delay$",
     "awaitedPause": "\\.(?:wait|getresult)\\s*\\(",
