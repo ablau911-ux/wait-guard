@@ -240,6 +240,7 @@
     },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
+    "functionKeyword": "function",
     "prefix": ["if", "then", "else", "elif"],
     "tests": [":", "true", "false", "test", "[", "[[", "test-path", "$true", "$false"],
     "checks": ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "get-process", "get-service", "get-item", "get-childitem", "test-netconnection", "pgrep", "nc"],

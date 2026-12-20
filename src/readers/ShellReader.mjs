@@ -193,6 +193,23 @@ function rangeLength(first, last, step) {
 }
 
 function loopCount(header, numbers) {
+  const each = /^foreach\s+\(\s*\$\w+\s+in\s+([\s\S]+)\)$/i.exec(header);
+  if (each) {
+    const collection = each[1].trim();
+    const bounds = /^([+-]?\d+)\s*\.\.\s*([+-]?\d+)$/.exec(collection);
+    if (bounds) return rangeLength(+bounds[1], +bounds[2]);
+    const array = /^@\(([\s\S]*)\)$/.exec(collection);
+    const items = (array ? array[1] : collection).trim();
+    // Consume whole literals before looking for commas. Reject interpolation.
+    const literal = /\s*(?:[+-]?\d+(?:\.\d+)?|'(?:''|[^'])*'|"(?:""|\x60[^\r\n]|[^"$\x60])*")\s*/y;
+    let count = 0;
+    while (literal.test(items)) {
+      count++;
+      if (literal.lastIndex === items.length) return count;
+      if (items[literal.lastIndex++] !== ',') return NaN;
+    }
+    return NaN;
+  }
   const range = /(?<!\d)(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?/.exec(header);
   if (range) return rangeLength(+range[1], +range[2], range[3]);
   const seq = sequence.exec(header);
@@ -213,7 +230,11 @@ function loopCount(header, numbers) {
   if (counter) return Math.max(0, +counter[3] - counter[1] + Number(/=|le/.test(counter[2])));
   const list = /^for\s+\w+\s+in\s+(.+)$/i.exec(header);
   if (!list || /[$*?]/.test(list[1])) return NaN;
-  return list[1].replace(/[{}]/g, '').split(/[\s,]+/).length;
+  return listLength(list[1]);
+}
+
+function listLength(items) {
+  return items.replace(/[{}]/g, '').split(/[\s,]+/).length;
 }
 
 // Return the position after a balanced substitution or header. Quotes in it
@@ -396,6 +417,13 @@ function* commands(source, powershell, onComment) {
         continue;
       }
     }
+    // Keep an empty parameter list with its name until the opening brace.
+    if (!powershell && ch === '(' && /^\(\s*\)\s*\{/.test(source.slice(i))) {
+      finish();
+      words.push('()');
+      i = source.indexOf('{', i);
+      continue;
+    }
     if (ch === '(' && ((words[0]?.length <= longestHead &&
         (shell.loop.includes(words[0].toLowerCase()) || shell.pauses.includes(words[0].toLowerCase()))) ||
         (powershell && (words[0] === 'if' || word === 'if')) ||
@@ -436,7 +464,7 @@ function* commands(source, powershell, onComment) {
       const end = (ch === '&' || ch === '|') && next === ch ? ch + ch : ch;
       i += pipeBoth ? 2 : end.length;
       if (words.length || subs.length || docs.length || '{}()&'.includes(end)) {
-        const part = { words, quotes, subs, docs, end };
+        const part = { words, quotes, subs, docs, end, source, offset: i };
         if (pending.length) line.push(part);
         else yield part;
         words = [];
@@ -556,7 +584,7 @@ export class ShellReader {
     }
   }
 
-  scan(source, context, depth) {
+  scan(source, context, depth, enclosingFunctions, expanding = []) {
     if (!source) return;
     if (depth > config.maxDepth || source.length > this.remaining) return this.unread(source, context);
     if (depth) this.remaining -= source.length;
@@ -573,7 +601,27 @@ export class ShellReader {
     let pipe;
     let call = false;
     const onComment = text => { this.data ||= net.catch(text).length > 0; };
+    const functions = enclosingFunctions ?? new Map();
+    let definition;
     for (const part of commands(source, context.powershell, onComment)) {
+      // Use tokenized braces so quotes and comments cannot terminate a body.
+      if (definition) {
+        if (part.end === '{') definition.level++;
+        if (part.end === '}' && --definition.level === 0) {
+          functions.set(definition.name, part.source.slice(definition.start, part.offset - 1));
+          definition = undefined;
+        }
+        continue;
+      }
+      if (!context.powershell && part.end === '{' && !part.quotes.length) {
+        const keyword = part.words[0] === shell.functionKeyword;
+        const signature = keyword ? part.words.slice(1) : part.words;
+        if ((keyword && signature.length === 1 || signature.length === 2 && signature[1] === '()') &&
+            /^[a-zA-Z_]\w*$/.test(signature[0])) {
+          definition = { name: signature[0], start: part.offset, level: 1 };
+          continue;
+        }
+      }
       let { words, subs, docs, end } = part;
       const originalLength = words.length;
       let head = words[0]?.toLowerCase();
@@ -636,7 +684,8 @@ export class ShellReader {
         }
       }
       const job = shell.job.includes(head);
-      const pipeline = shell.pipelineLoop.includes(head) && end === '{';
+      const statement = head === 'foreach' && words[1]?.startsWith('(');
+      const pipeline = !statement && shell.pipelineLoop.includes(head) && end === '{';
       const loop = pipeline || shell.loop.includes(head) || (head === 'do' && end === '{');
       const group = end === '(' || end === '{';
       const cmdDo = head === 'for' ? words.indexOf('do') : -1;
@@ -672,13 +721,22 @@ export class ShellReader {
       const frame = stack.at(-1);
       if (frame && !loop && words.length && !isIdle(words)) frame.empty = false;
       const background = end === '&' && context.ampersand;
-      for (const sub of subs) this.scan(sub, current, depth + 1);
+      for (const sub of subs) this.scan(sub, current, depth + 1, functions, expanding);
       for (const doc of docs) {
         if (doc.open && doc.body) {
-          for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1);
+          for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1, functions, expanding);
         }
       }
-      if (words.length) {
+      if (functions.has(words[0])) {
+        const body = functions.get(words[0]);
+        if (expanding.includes(words[0])) {
+          this.items.push({ ...current, type: 'pause', text: words[0], shell: true });
+        } else if (body.length > this.remaining || depth >= config.maxDepth) {
+          this.items.push({ ...current, type: 'unknown', text: words[0], shell: true });
+        } else {
+          this.scan(body, current, depth + 1, functions, [...expanding, words[0]]);
+        }
+      } else if (words.length) {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
           const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe, call);
@@ -895,6 +953,16 @@ export class ShellReader {
       if (asyncPause.test(name) && !awaitedPause.test(args.slice(1).join(' '))) return;
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
+      if (context.powershell) {
+        for (const [index, arg] of args.entries()) {
+          const colon = arg.indexOf(':');
+          if (colon < 1) continue;
+          const key = arg.slice(0, colon).toLowerCase();
+          if (!shell.secondFlags.includes(key) && !shell.msFlags.includes(key)) continue;
+          args.splice(index, 1, key, arg.slice(colon + 1));
+          break;
+        }
+      }
       const flag = args.findIndex(arg => shell.secondFlags.includes(arg.toLowerCase()) || shell.msFlags.includes(arg.toLowerCase()));
       const unit = shell.msFlags.includes(args[flag]?.toLowerCase()) ? 'ms' : shell.pauseUnits[name] ?? 's';
       let ms = this.duration(args[flag + 1], unit);
