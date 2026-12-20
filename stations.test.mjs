@@ -1507,7 +1507,7 @@ const get = () => new Promise(r => http.get('http://127.0.0.1:3016/', res => r(r
   check('#156 goto', js('for (const u of urls) { await page.goto(u); await page.waitForTimeout(1500); }'), 'pass', 'ShortPause');
   check('#156 fetch', js('for (const u of urls) { const r = await fetch(u); out.push(r.status); await sleep(1000); }'), 'pass', 'ShortPause');
   check('#156 poll', js('let ok = false; while (!ok) { ok = (await $`curl -s localhost:3016`.nothrow()).exitCode === 0; await sleep(2000); }'), 'block', 'PauseInLoop');
-  check('#156 Bash poll', inDir(sh(`cd '${root}' && node '${root}poll-like.cjs'`)), 'block', 'PauseInLoop');
+  check('#156 Bash poll', inDir(sh(`cd '${root}' && node '${root}poll-like.cjs'`)), 'note', 'UnknownBin');
   check('#156 pause', js('for (const x of items) { await sleep(5000); }'), 'block', 'PauseInLoop');
   check('#156 map async callback', js('urls.map(async u => { await fetch(u); await sleep(1000); });'), 'pass', 'ShortPause');
   check('#156 map kept then Promise.all', js('const ps = urls.map(async u => { await fetch(u); await sleep(1000); });\nawait Promise.all(ps);'), 'pass', 'ShortPause');
@@ -1651,6 +1651,70 @@ const get = () => new Promise(r => http.get('http://127.0.0.1:3016/', res => r(r
   asToday('script file: before that call the file is not there', inDir(sh('bash "' + gen + '"')));
   writeFileSync(join(dir, 'gen.sh'), 'sleep 60\n');
   check('script file: the next call that runs it is judged by its text', inDir(sh('bash "' + gen + '"')), 'block', 'LongPause');
+
+  // Issue #168: a pause the reader cannot measure inside a script FILE is only noted (owner decision 2026-12-20 16:35 IST).
+  // A file is read as if every line ran, so a loop of unknown rounds or a timer of unknown length in it says nothing about
+  // the branch a call takes. A known long pause in a file, anything written inline, tail -f and the clock message after the call stay.
+  const lines = (...rows) => rows.join('\n') + '\n';
+  const tray = put('tray-like.sh', lines('#!/bin/sh', '# the action path prints usage and leaves; the watch loop is further down', 'poll=2', 'case "$1" in',
+    '  act) echo "usage: tray-like.sh act <start|stop>"; exit 2 ;;', 'esac', 'pid=$2', 'while kill -0 "$pid" 2>/dev/null; do', '  sleep "$poll" &', '  wait $!', 'done'));
+  const server = put('server-like.cjs', lines("const http = require('http');", 'const delay = Number(process.env.IDLE_MS);',
+    "const server = http.createServer((req, res) => res.end('ok'));", 'server.listen(Number(process.env.PORT) || 0);', 'setTimeout(() => server.close(), delay);'));
+  const runner = put('runner-like.cjs', lines("const steps = require('./steps.json');", 'async function navigate(page) {', '  const loaded = page.goto(page.url);',
+    "  const cap = new Promise(ok => setTimeout(() => ok('cap'), 15000));", '  return Promise.race([loaded, cap]);', '}', '(async () => {', '  await navigate(steps[0]);',
+    '  for (const step of steps) { await navigate(step); console.log(step.name); }', '})();'));
+  const helper = put('helper-like.py', lines('import time', '', 'def nap(seconds):', '    time.sleep(seconds)', '', 'nap(int(input()))'));
+  const loopPs1 = put('loop-like.ps1', lines('$flag = $args[0]', 'while (-not (Test-Path $flag)) {', '    Start-Sleep -Seconds 2', '}'));
+  const watchMk = put('watch.mk', 'watch:\n\twhile ! curl -sf localhost:3000; do sleep 2; done\n');
+  check('#168 1 bash tray-like.sh act bogus: the path that never reaches the loop is only noted', inDir(sh('bash ' + tray + ' act bogus')), 'note', 'UnknownBin');
+  check('#168 2 bash tray-like.sh watch 1234: a loop of unknown rounds in a file is only noted', inDir(sh('bash ' + tray + ' watch 1234')), 'note', 'UnknownBin');
+  check('#168 3 node runs a server-like file with a timer of unknown length: only noted', inDir(sh('node ' + server)), 'note', 'UnknownBin');
+  check('#168 4 node runs a runner-like file with a cap timer in a loop: only noted', inDir(sh('node ' + runner)), 'note', 'UnknownBin');
+  check('#168 5 python runs a file whose helper sleeps a parameter: only noted', inDir(sh('python ' + helper)), 'note', 'UnknownBin');
+  check('#168 6 PowerShell runs a file with a loop of unknown rounds: only noted', inDir(ps('powershell -File ' + loopPs1)), 'note', 'UnknownBin');
+  check('#168 7 make runs a recipe with a loop of unknown rounds: only noted', inDir(sh('make -f ' + watchMk + ' watch')), 'note', 'UnknownBin');
+  { const r = plain(inDir(sh('bash ' + tray + ' act bogus')));
+    expect('#168 8 the hook itself lets the call through', clean(r) && !/"deny"/.test(String(r.stdout)), String(r.stdout).slice(0, 160)); }
+  // The hole stays visible: a call of such a file that ran 40 s gets the clock message after the call.
+  { const r = timed(post('Bash', { command: 'bash ' + tray + ' watch 1234' }, 40000)); let ctx = '';
+    try { ctx = JSON.parse(r.said).hookSpecificOutput.additionalContext; } catch {}
+    expect('#168 9 clock: a file with a loop of unknown rounds that ran 40 s gets the message', clean(r.po) && /wait-guard/.test(ctx) && /40 s/.test(ctx) && r.lines.length === 1 && r.lines[0].noted === true, r.said.slice(0, 200) + JSON.stringify(r.lines)); }
+  { const r = timed(post('Bash', { command: 'bash ' + tray + ' act bogus' }, 3000));
+    expect('#168 10 clock: the same call that ran 3 s gets no message', clean(r.po) && r.said.trim() === '', r.said.slice(0, 160)); }
+
+  // Unchanged: a KNOWN long pause in a file, and anything typed in the command or in REPL code.
+  check('#168 11 a straight sleep 60 beside a loop of unknown rounds in the same file still blocks', inDir(sh('bash ' + put('mixed.sh', 'sleep 60\nwhile ! curl -sf localhost:3000; do sleep 2; done\n'))), 'block', 'LongPause');
+  const reaches = (name, event) => {
+    const r = plain(event); let reason = '';
+    try { reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch { return fail(name, 'no deny; stdout ' + JSON.stringify(String(r.stdout).slice(0, 100))); }
+    if (reason.includes('[station: PauseInLoop]') && /reaches the 30 s limit/.test(reason)) passed++;
+    else fail(name, 'want the known-count reason of PauseInLoop; got ' + JSON.stringify(reason.slice(-120)));
+  };
+  reaches('#168 12 a counted loop in a shell file that reaches the limit still blocks', inDir(sh('bash ' + put('counted.sh', 'for i in 1 2 3 4; do sleep 10; done\n'))));
+  reaches('#168 13 a counted loop in a Node file that reaches the limit still blocks', inDir(sh('node ' + put('counted.cjs', '(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 10000)); })();\n'))));
+  reaches('#168 14 a counted loop in a Python file that reaches the limit still blocks', inDir(sh('python ' + put('counted.py', 'import time\nfor i in range(5):\n    time.sleep(10)\n'))));
+  reaches('#168 15 a counted loop in a PowerShell file that reaches the limit still blocks', inDir(ps('powershell -File ' + put('counted.ps1', 'foreach ($i in 1..5) { Start-Sleep -Seconds 10 }\n'))));
+  check('#168 16 tail -f inside a script file still blocks', inDir(sh('bash ' + put('follow.sh', 'tail -f /var/log/app.log\n'))), 'block', 'EndlessFollow');
+  check('#168 17 a long sleep typed in the command beside a script file still blocks', inDir(sh('bash ' + tray + ' act x; sleep 45')), 'block', 'LongPause');
+  check('#168 18 inline: a loop of unknown rounds typed in the command still blocks', sh('while true; do sleep 5; done'), 'block', 'PauseInLoop');
+  check('#168 19 inline: the same loop in bash -c still blocks', sh("bash -c 'while true; do sleep 5; done'"), 'block', 'PauseInLoop');
+  check('#168 20 inline: sleep $S still blocks', sh('sleep $S'), 'block', 'PauseOfUnknownLength');
+  check('#168 21 inline: node -e with a timer of unknown length still blocks', sh('node -e "setTimeout(() => {}, Number(process.env.N))"'), 'block', 'PauseOfUnknownLength');
+  check('#168 22 inline: python -c with a pause of unknown length still blocks', sh('python3 -c "import time; time.sleep(n)"'), 'block', 'PauseOfUnknownLength');
+  check('#168 23 inline: REPL code with a pause loop still blocks', js('let ok = false; while (!ok) { ok = await ready(); await sleep(2000); }'), 'block', 'PauseInLoop');
+
+  // A timer of unknown length also covers an interval whose period is a name (a server that refreshes on its own schedule): only noted in a file.
+  const board = put('board-like.cjs', lines("const http = require('http');", 'class Board {', '  constructor() { this.refreshMs = Number(process.env.REFRESH_MS); }',
+    '  refreshQuietly() {}', '  wait(seconds) { return new Promise(resolve => setTimeout(() => resolve(1), seconds * 1000)); }', '  start() {',
+    '    setInterval(() => this.refreshQuietly(), this.refreshMs);', "    http.createServer((req, res) => res.end('ok')).listen(8790);", '  }', '}', 'new Board().start();'));
+  check('#168 24 node runs a server-like file whose interval and timer have unknown lengths: only noted', inDir(sh('node ' + board)), 'note', 'UnknownBin');
+  check('#168 25 a known 30 s interval in a file still blocks', inDir(sh('node ' + put('tick30.cjs', "const tick = () => console.log('tick');\nsetInterval(tick, 30000);\n"))), 'block', 'LongInterval');
+  check('#168 26 a known 1 s interval in a file still passes', inDir(sh('node ' + put('tick1.cjs', "const tick = () => console.log('tick');\nsetInterval(tick, 1000);\n"))), 'pass', 'LongInterval');
+
+  // The rounds typed in the command stay judged as before: a loop of unknown rounds around a file blocks, even when the file holds only a short pause.
+  check('#168 27 a loop of unknown rounds typed in the command around a short file still blocks', inDir(sh('while true; do bash ' + s2 + '; done')), 'block', 'PauseInLoop');
+  check('#168 28 a loop of unknown rounds typed in the command around a file with its own unknown loop still blocks', inDir(sh('while true; do bash ' + tray + ' watch 1; done')), 'block', 'PauseInLoop');
+  check('#168 29 a loop of 3 rounds typed in the command does not turn the unknown loop of the file into a block', inDir(sh('for i in 1 2 3; do bash ' + tray + ' watch 1; done')), 'note', 'UnknownBin');
 }
 
 // ---- the plain answer names the station

@@ -591,7 +591,19 @@ export class ShellReader {
     const read = reader === 'python' ? text => this.spend(text, context) && this.inline(text, fact, shell.python) :
       reader === 'node' ? text => this.spend(text, context) && this.nodeFile(text, context) :
       text => this.scan(text, nested, depth + 1);
-    return ScriptFile.judge(kind, args, context.cwd ?? this.cwd, read);
+    const start = this.items.length;
+    const result = ScriptFile.judge(kind, args, context.cwd ?? this.cwd, read);
+    // Rounds typed in the command around the file stay judged as before.
+    if (context.loop && !Number.isFinite(context.count)) return result;
+    // A call may never reach the branch of a file that holds a pause or timer of unknown length, so it is only noted (#168).
+    for (let i = start; i < this.items.length; i++) {
+      const item = this.items[i];
+      if (item.type === 'pause' && (!Number.isFinite(item.ms) ||
+          (item.loop && !Number.isFinite(item.count)))) item.type = 'unknown';
+      if (item.type === 'interval' && !item.promise && !item.heartbeat &&
+          !Number.isFinite(item.ms)) item.type = 'unknown';
+    }
+    return result;
   }
 
   // File text that is read again costs expansion budget, as a nested shell does.
