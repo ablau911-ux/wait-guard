@@ -226,6 +226,22 @@ let fail = 0, n = 0;
 const alone = (input, k) => input.session_id === 't' ? Object.assign({}, input, {session_id: 'single' + k}) : input;
 for (const [name, input, want] of cases) { n++; const g = run(alone(input, n)); const ok = g.d === want && g.code === 0; if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + g.d + (ok ? '' : ' (want ' + want + ')' + (g.err ? ' ' + g.err.slice(0, 160) : ''))); }
 for (const [name, steps] of sequences) { n++; const got = steps.map(([inp, at]) => run(inp, at)); const ok = got.every((g, k) => g.d === steps[k][2] && g.code === 0); if (!ok) fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got.map(g => g.d).join(',') + (ok ? '' : ' (want ' + steps.map(s => s[2]).join(',') + ')')); }
+// #121: REPL globals and destructured shell tools follow the same policy as tools.Bash.
+for (const [code, want] of [
+  ["await Bash({command: 'sleep 60'})", 'deny'],
+  ["await PowerShell({command: 'Start-Sleep 60'})", 'deny'],
+  ["const { Bash: b } = tools; await b({command: 'sleep 60'})", 'deny'],
+  ["const { Bash } = tools; await Bash({command: 'sleep 60'})", 'deny'],
+  ["await Bash({command: 'git status'})", 'allow'],
+  ["function Bash(x){return x}; Bash({command:'sleep 60'})", 'allow'],
+  ["const Bash = x => x; await Bash({command:'sleep 60'})", 'allow'],
+]) {
+  const g = run(alone(R(code), ++n));
+  const ok = g.code === 0 && g.d === want && (want === 'allow' || g.reason.includes('[station: LongPause]'));
+  if (!ok) fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + code + ' -> ' + g.d + (ok ? '' : ' ' + g.reason));
+}
+
 // The reason of a deny by the sum names the station, the running total and the number of calls.
 for (const [name, sid, commands, want] of [
   ['sum deny reason: two pauses of 25 s', 'why1', ['sleep 25', 'sleep 25'], '[station: LongPause] pauses add up to 50 s across 2 calls'],
