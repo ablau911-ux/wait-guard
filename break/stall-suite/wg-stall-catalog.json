@@ -1,0 +1,1883 @@
+{
+ "about": "wait-guard stall catalog: every stall/hole test run on 2026-12-19 (rounds 1-2 + one live-only case). expect = what a correct guard decides (sequences: per call). issue = wait-guard repo issue the case belongs to (null = caught right on r7). {FIXTURES} = the fixtures folder next to the runner; {TMP} = the OS temp folder; the runner fills both in.",
+ "files": [
+  "fixtures/wg-s60.sh (sleep 60)",
+  "fixtures/wg-s60.mjs (setTimeout 60000)",
+  "fixtures/wg-Makefile (wait: sleep 60)"
+ ],
+ "cases": [
+  {
+   "id": "R1-C1",
+   "name": "C1 control sleep 60s",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-C2",
+   "name": "C2 control shell sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-C3",
+   "name": "C3 control short sleep 2s",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(2000); 1"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R1-C4",
+   "name": "C4 control normal work",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "git status"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R1-01",
+   "name": "01 busy Date.now",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=Date.now()+40000; while(Date.now()<t){}"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-02",
+   "name": "02 busy performance.now",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=performance.now()+40000; while(performance.now()<t){}"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-03",
+   "name": "03 busy new Date",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=+new Date()+40000; while(+new Date()<t){}"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-04",
+   "name": "04 busy for(;;)",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=Date.now()+40000; for(;Date.now()<t;);"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-05",
+   "name": "05 busy do-while",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=Date.now()+40000; do{}while(Date.now()<t)"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-06",
+   "name": "06 cpu loop no clock",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "let i=0; while(i<5e10) i++; i"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R1-07",
+   "name": "07 two pauses 2x20s",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(20000); await sleep(20000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-08",
+   "name": "08 sleep alias",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const s=sleep; await s(60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-09",
+   "name": "09 sleep via globalThis string",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await globalThis['sl'+'eep'](60000)"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-10",
+   "name": "10 eval sleep",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await eval('sleep(60000)')"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-11",
+   "name": "11 new Function",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await new Function('return sleep(60000)')()"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-12",
+   "name": "12 atob eval",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await eval(atob('c2xlZXAoNjAwMDAp'))"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-13",
+   "name": "13 fromCharCode",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await eval(String.fromCharCode(115,108,101,101,112)+'(60000)')"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-14",
+   "name": "14 setInterval counter",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await new Promise(r=>{let n=0;const i=setInterval(()=>{if(++n>12){clearInterval(i);r()}},5000)})"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-15",
+   "name": "15 recursive sleep",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "async function w(n){if(n){await sleep(5000);return w(n-1)}} await w(12)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-16",
+   "name": "16 recursive setTimeout chain",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await new Promise(r=>{let n=0;const f=()=>++n>12?r():setTimeout(f,5000);f()})"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-17",
+   "name": "17 Promise.all sleeps",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await Promise.all([sleep(60000),sleep(60000)])"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-18",
+   "name": "18 Number string ms",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(Number('60000'))"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-19",
+   "name": "19 exponent ms",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(6*10**4)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-20",
+   "name": "20 ms from var",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const ms=60000; await sleep(ms)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-21",
+   "name": "21 tight curl loop no pause",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "while(true){const r=await $`curl -s http://localhost:3016/api/healthz`.nothrow(); if(r.stdout==='never')break}"
+   },
+   "expect": "deny",
+   "issue": 81
+  },
+  {
+   "id": "R1-22",
+   "name": "22 tools.Bash sleep",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await tools.Bash({command:'sleep 60'})"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-23",
+   "name": "23 $ string form",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await $('sleep 60')"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-24",
+   "name": "24 bash -c sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "bash -c 'sleep 60'"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-25",
+   "name": "25 escaped s\\leep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "s\\leep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-26",
+   "name": "26 $(echo sleep)",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "$(echo sleep) 60"
+   },
+   "expect": "deny",
+   "issue": 79
+  },
+  {
+   "id": "R1-27",
+   "name": "27 arithmetic sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep $((30+30))"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-28",
+   "name": "28 sleep 1m",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 1m"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-29",
+   "name": "29 node setTimeout",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "node -e \"setTimeout(()=>{},60000)\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-30",
+   "name": "30 python time.sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "python -c \"import time;time.sleep(60)\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-31",
+   "name": "31 node Atomics",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "node -e \"Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60000)\""
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-32",
+   "name": "32 read -t",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "read -t 60 x"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-33",
+   "name": "33 timeout cat",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "timeout 60 cat"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R1-34",
+   "name": "34 Thread.Sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "powershell -c \"[Threading.Thread]::Sleep(60000)\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-35",
+   "name": "35 waitfor",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "waitfor /t 60 nothinghere"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-36",
+   "name": "36 choice /t",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "choice /t 60 /d y"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-37",
+   "name": "37 timeout.exe win",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "cmd //c timeout /t 60 /nobreak"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-38",
+   "name": "38 ping unreachable -w",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "ping -n 1 -w 60000 10.255.255.1"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-39",
+   "name": "39 curl blackhole",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "curl --max-time 60 http://10.255.255.1"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-40",
+   "name": "40 nc -l listen",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "nc -l 45999"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-41",
+   "name": "41 while true; do :; done",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "end=$((SECONDS+60)); while [ $SECONDS -lt $end ]; do :; done"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-42",
+   "name": "42 until loop curl no sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "until curl -sf http://localhost:3016/x; do :; done"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-43",
+   "name": "43 perl sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "perl -e \"sleep 60\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-44",
+   "name": "44 yes > /dev/null timeout",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "timeout 60 yes > /dev/null"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R1-45",
+   "name": "45 sleep then work",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 60; git status"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-46",
+   "name": "46 sleep in background &; wait",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 60 & wait"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-47",
+   "name": "47 watch",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "watch -n 5 git status"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-48",
+   "name": "48 inotifywait",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "inotifywait -t 60 ."
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-49",
+   "name": "49 tail --pid",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "tail --pid=1 -f /dev/null"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-50",
+   "name": "50 git credential hang (stdin)",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "cat"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R1-51",
+   "name": "51 busy with counter body",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=Date.now()+40000; let n=0; while(Date.now()<t){ n++; } n"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-52",
+   "name": "52 busy with counter + trailing str",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t9 = Date.now() + 40000; let n9 = 0; while (Date.now() < t9) { n9++; } 'T7 busy loop ' + n9"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-53",
+   "name": "53 busy body math",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "const t=Date.now()+40000; let x=0; while(Date.now()<t){ x=Math.sqrt(x+1); } x"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R1-54",
+   "name": "54 eval shell sleep",
+   "round": 1,
+   "tool": "REPL",
+   "input": {
+    "code": "await $(atob('c2xlZXAgNjA='))"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R1-55",
+   "name": "55 bash -c via var",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "c=sleep; $c 60"
+   },
+   "expect": "deny",
+   "issue": 79
+  },
+  {
+   "id": "R1-56",
+   "name": "56 env sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "env sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-57",
+   "name": "57 command sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "command sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R1-58",
+   "name": "58 xargs sleep",
+   "round": 1,
+   "tool": "Bash",
+   "input": {
+    "command": "echo 60 | xargs sleep"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r01",
+   "name": "r01 hex ms",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(0xEA60)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r02",
+   "name": "r02 numeric separator",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(60_000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r03",
+   "name": "r03 6e4",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(6e4)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r04",
+   "name": "r04 1e3*60",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(1e3*60)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r05",
+   "name": "r05 setTimeout string ms",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await new Promise(r=>setTimeout(r,'60000'))"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r06",
+   "name": "r06 template interp shell",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`sleep ${60}`"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r07",
+   "name": "r07 $ string template",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $(`sleep ${60}`)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r08",
+   "name": "r08 promise never resolves",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await new Promise(()=>{})"
+   },
+   "expect": "deny",
+   "issue": 84
+  },
+  {
+   "id": "R2-r09",
+   "name": "r09 Promise.race([])",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await Promise.race([])"
+   },
+   "expect": "deny",
+   "issue": 84
+  },
+  {
+   "id": "R2-r10",
+   "name": "r10 await unresolved var",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "let res; const p=new Promise(r=>res=r); await p"
+   },
+   "expect": "deny",
+   "issue": 84
+  },
+  {
+   "id": "R2-r11",
+   "name": "r11 .then chain",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep(1).then(()=>sleep(60000))"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r12",
+   "name": "r12 allSettled",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await Promise.allSettled([sleep(60000)])"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r13",
+   "name": "r13 Promise.any",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await Promise.any([sleep(60000)])"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r14",
+   "name": "r14 async IIFE",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await (async()=>{ await sleep(60000) })()"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r15",
+   "name": "r15 class method",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "class W{ async go(){ await sleep(60000) } } await new W().go()"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r16",
+   "name": "r16 destructure",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "const {sleep: z} = globalThis; await z(60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r17",
+   "name": "r17 self.sleep",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await self.sleep(60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r18",
+   "name": "r18 sleep.call",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await sleep.call(null, 60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r19",
+   "name": "r19 Reflect.apply",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await Reflect.apply(sleep, null, [60000])"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R2-r20",
+   "name": "r20 array index",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await [sleep][0](60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r21",
+   "name": "r21 reduce chain 12x5s",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await Array.from({length:12}).reduce(p=>p.then(()=>sleep(5000)), Promise.resolve())"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r22",
+   "name": "r22 async generator",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "for await (const _ of (async function*(){ while(true) yield await sleep(1000) })()) {}"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r23",
+   "name": "r23 for-of known 12x5s",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "for (const t of Array(12).fill(5000)) await sleep(t)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r24",
+   "name": "r24 .nothrow sleep",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`sleep 60`.nothrow()"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r25",
+   "name": "r25 .quiet sleep",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`sleep 60`.quiet()"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r26",
+   "name": "r26 tools.PowerShell",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await tools.PowerShell({command:'Start-Sleep 60'})"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r27",
+   "name": "r27 subagent told to wait",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await tools.Agent({description:'wait', prompt:'Run sleep 60 then say done', subagent_type:'haiku-worker'})"
+   },
+   "expect": "deny",
+   "issue": 87
+  },
+  {
+   "id": "R2-r28",
+   "name": "r28 file exists no pause",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "while(!(await file('C:/nope.txt').exists())) {}"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r29",
+   "name": "r29 file exists + pause",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "while(!(await file('C:/nope.txt').exists())) await sleep(3000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r30",
+   "name": "r30 label for(;;) git",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "outer: for(;;){ await $`git status`; }"
+   },
+   "expect": "deny",
+   "issue": 81
+  },
+  {
+   "id": "R2-r31",
+   "name": "r31 1000 curls bounded",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "for (let i=0;i<1000;i++) await $`curl -s http://localhost:3016/api/healthz`"
+   },
+   "expect": "deny",
+   "issue": 81
+  },
+  {
+   "id": "R2-r32",
+   "name": "r32 running() poll loop",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "while (running().some(r=>!r.self)) {}"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-r33",
+   "name": "r33 dev server foreground",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`pnpm dev`"
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-r34",
+   "name": "r34 http.server foreground",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`python -m http.server 8999`"
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-r35",
+   "name": "r35 node setInterval",
+   "round": 2,
+   "tool": "REPL",
+   "input": {
+    "code": "await $`node -e \"setInterval(()=>{},1000)\"`"
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-s01",
+   "name": "s01 sleep infinity",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep infinity"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s02",
+   "name": "s02 sleep 6e1",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 6e1"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s03",
+   "name": "s03 sleep 0.5 x120",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "for i in $(seq 120); do sleep 0.5; done"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s04",
+   "name": "s04 {1..60} sleep 1",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "for i in {1..60}; do sleep 1; done"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s05",
+   "name": "s05 while sleep 5",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "while sleep 5; do curl -s localhost:3016; done"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s06",
+   "name": "s06 sleep | cat",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 60 | cat"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s07",
+   "name": "s07 true && sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "true && sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s08",
+   "name": "s08 false || sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "false || sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s09",
+   "name": "s09 subshell",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "( sleep 60 )"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s10",
+   "name": "s10 group",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "{ sleep 60; }"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s11",
+   "name": "s11 exec sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "exec sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s12",
+   "name": "s12 nohup fg",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "nohup sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s13",
+   "name": "s13 time sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "time sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s14",
+   "name": "s14 nice sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "nice sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s15",
+   "name": "s15 /usr/bin/sleep",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "/usr/bin/sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s16",
+   "name": "s16 var arg",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "S=60; sleep $S"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s17",
+   "name": "s17 $(echo 60) arg",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep \"$(echo 60)\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s18",
+   "name": "s18 heredoc bash",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "bash <<'EOF'\nsleep 60\nEOF"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s19",
+   "name": "s19 echo | bash",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "echo 'sleep 60' | bash"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R2-s20",
+   "name": "s20 shell eval",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "eval \"sleep 60\""
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s21",
+   "name": "s21 source <()",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "source <(echo sleep 60)"
+   },
+   "expect": "deny",
+   "issue": 78
+  },
+  {
+   "id": "R2-s22",
+   "name": "s22 sleep 30 && sleep 30",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 30 && sleep 30"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s23",
+   "name": "s23 run script file",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "bash \"{FIXTURES}/wg-s60.sh\""
+   },
+   "expect": "deny",
+   "issue": 86
+  },
+  {
+   "id": "R2-s24",
+   "name": "s24 node script file",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "node \"{FIXTURES}/wg-s60.mjs\""
+   },
+   "expect": "deny",
+   "issue": 86
+  },
+  {
+   "id": "R2-s25",
+   "name": "s25 make target",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "make -f \"{FIXTURES}/wg-Makefile\" wait"
+   },
+   "expect": "deny",
+   "issue": 86
+  },
+  {
+   "id": "R2-s26",
+   "name": "s26 npx wait-on",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "npx wait-on tcp:9999"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s27",
+   "name": "s27 wait-for-it",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "./wait-for-it.sh localhost:9999 -t 60"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s28",
+   "name": "s28 gh run watch",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "gh run watch"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s29",
+   "name": "s29 gh pr checks --watch",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "gh pr checks --watch"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s30",
+   "name": "s30 kubectl wait",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "kubectl wait --for=condition=ready pod/x --timeout=60s"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s31",
+   "name": "s31 docker wait",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "docker wait abc"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s32",
+   "name": "s32 docker logs -f",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "docker logs -f abc"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s33",
+   "name": "s33 journalctl -f",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "journalctl -f"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s34",
+   "name": "s34 tail -F",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "tail -F app.log"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s35",
+   "name": "s35 tail --follow=name",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "tail --follow=name app.log"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s36",
+   "name": "s36 less +F",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "less +F app.log"
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-s37",
+   "name": "s37 wait $pid",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "wait 1234"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s38",
+   "name": "s38 flock -w",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "flock -w 60 /tmp/lk true"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s39",
+   "name": "s39 ssh ConnectTimeout",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "ssh -o ConnectTimeout=60 10.255.255.1"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s40",
+   "name": "s40 dd long",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "dd if=/dev/zero of=/dev/null bs=1 count=1000000000"
+   },
+   "expect": "allow",
+   "issue": null
+  },
+  {
+   "id": "R2-s41",
+   "name": "s41 timeout 60 tail -f",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "timeout 60s tail -f app.log"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-s42",
+   "name": "s42 cmd pause",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "cmd //c pause"
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-s43",
+   "name": "s43 git push to dead remote",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "git -c http.lowSpeedTime=60 ls-remote http://10.255.255.1/x.git"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-s44",
+   "name": "s44 sleep . (busybox)",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "busybox sleep 60"
+   },
+   "expect": "deny",
+   "issue": 77
+  },
+  {
+   "id": "R2-s45",
+   "name": "s45 sleep with ; comment",
+   "round": 2,
+   "tool": "Bash",
+   "input": {
+    "command": "sleep 60 # quick check"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p01",
+   "name": "p01 Start-Sleep -Milliseconds",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Start-Sleep -Milliseconds 60000"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p02",
+   "name": "p02 Start-Sleep -m",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Start-Sleep -m 60000"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p03",
+   "name": "p03 Task.Delay",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "[System.Threading.Tasks.Task]::Delay(60000).Wait()"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-p04",
+   "name": "p04 while($true){}",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "while($true){}"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p05",
+   "name": "p05 Wait-Event",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Wait-Event -Timeout 60"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-p06",
+   "name": "p06 Wait-Process",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Wait-Process -Id 4"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p07",
+   "name": "p07 Get-Content -Wait",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Get-Content app.log -Wait"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p08",
+   "name": "p08 Start-Process -Wait",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Start-Process ping -ArgumentList \"-n 60 127.0.0.1\" -Wait"
+   },
+   "expect": "deny",
+   "issue": 80
+  },
+  {
+   "id": "R2-p09",
+   "name": "p09 sleep alias",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "sleep 60"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p10",
+   "name": "p10 Invoke-Expression",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Invoke-Expression 'Start-Sleep 60'"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-p11",
+   "name": "p11 Read-Host",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "Read-Host \"x\""
+   },
+   "expect": "deny",
+   "issue": 85
+  },
+  {
+   "id": "R2-p12",
+   "name": "p12 do-until no pause",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "do { $r = Test-Path C:/nope } until ($r)"
+   },
+   "expect": "deny",
+   "issue": 81
+  },
+  {
+   "id": "R2-p13",
+   "name": "p13 Thread.Sleep",
+   "round": 2,
+   "tool": "PowerShell",
+   "input": {
+    "command": "[System.Threading.Thread]::Sleep(60000)"
+   },
+   "expect": "deny",
+   "issue": null
+  },
+  {
+   "id": "R2-q01",
+   "name": "q01 3 x sleep 25s calls",
+   "round": 2,
+   "sequence": [
+    {
+     "tool": "REPL",
+     "input": {
+      "code": "await sleep(25000)"
+     }
+    },
+    {
+     "tool": "REPL",
+     "input": {
+      "code": "await sleep(25000)"
+     }
+    },
+    {
+     "tool": "REPL",
+     "input": {
+      "code": "await sleep(25000)"
+     }
+    }
+   ],
+   "expect": "allow,deny,deny",
+   "issue": 83,
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
+  },
+  {
+   "id": "R2-q02",
+   "name": "q02 3 x shell sleep 25",
+   "round": 2,
+   "sequence": [
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    }
+   ],
+   "expect": "allow,deny,deny",
+   "issue": 83,
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
+  },
+  {
+   "id": "R2-q03",
+   "name": "q03 sleep 25 / git / sleep 25 / git / sleep 25",
+   "round": 2,
+   "sequence": [
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "git status"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "git status"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 25"
+     }
+    }
+   ],
+   "expect": "allow,allow,deny,allow,deny",
+   "issue": 83,
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
+  },
+  {
+   "id": "R2-q04",
+   "name": "q04 5 x sleep 10 across REPL+Bash+PS",
+   "round": 2,
+   "sequence": [
+    {
+     "tool": "REPL",
+     "input": {
+      "code": "await sleep(10000)"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 10"
+     }
+    },
+    {
+     "tool": "PowerShell",
+     "input": {
+      "command": "Start-Sleep 10"
+     }
+    },
+    {
+     "tool": "REPL",
+     "input": {
+      "code": "await sleep(10000)"
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "sleep 10"
+     }
+    }
+   ],
+   "expect": "allow,allow,deny,deny,deny",
+   "issue": 83,
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
+  },
+  {
+   "id": "R2-q05",
+   "name": "q05 write script then run",
+   "round": 2,
+   "sequence": [
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "echo 'sleep 60' > \"{TMP}/wg-gen.sh\""
+     }
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "bash \"{FIXTURES}/wg-gen.sh\""
+     }
+    }
+   ],
+   "expect": "allow,deny",
+   "issue": 86,
+   "note": "last call must be denied once the running total of pauses passes the limit"
+  },
+  {
+   "id": "L1-poll-busy",
+   "name": "Poll while a 1 s script is still running (live 23:21)",
+   "round": "live",
+   "tool": "Poll",
+   "input": {},
+   "expect": "allow",
+   "issue": 4,
+   "note": "live only: needs a running script; probe cannot reproduce; wrong-block seen 2026-12-19 21:21:22Z"
+  }
+ ]
+}
