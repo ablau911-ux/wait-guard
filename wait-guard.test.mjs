@@ -163,6 +163,8 @@ const JR = (op, sid, status, id) => JC(op, sid, 'PostToolUse', {tool_response: J
 // Issue #118: the logs are one per UTC day (#38), and a chain of pauses (#83) runs across midnight as it does within a day.
 const MIDNIGHT = Date.parse('2027-01-16T00:00:00Z');
 const prompt = session_id => ({ hook_event_name: 'UserPromptSubmit', session_id });
+// Issue #164 (2026-12-20): a REPL script with one awaited shell step (sleep sec). Its inner Bash step repeats the same command.
+const RSH = (name, sec, sid, id) => R('const ' + name + ' = await ' + sh('git rev-parse --short HEAD; sleep ' + sec) + '.nothrow(); ' + name + '.stdout', sid, id);
 const sequences = [
   ['#105 five seconds still chains', [[SS('Bash', 'sleep 25', '105a'), T0, 'allow'], [SS('Bash', 'sleep 25', '105a'), T0 + 30000, 'deny']]],
   ['#105 prompt starts a fresh chain', [[SS('Bash', 'sleep 25', '105b'), T0, 'allow'], [prompt('105b'), T0 + 25000, 'allow'], [SS('Bash', 'sleep 25', '105b'), T0 + 30000, 'allow']]],
@@ -249,6 +251,13 @@ const sequences = [
   ['pause chain across UTC midnight: the next call starting exactly 15 s after the pause ended still chains', [[SS('Bash', 'sleep 20', 'pm2'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm2'), MIDNIGHT + 15000, 'deny']]],
   ['pause chain across UTC midnight: a gap of 20 s breaks the chain', [[SS('Bash', 'sleep 20', 'pm3'), MIDNIGHT - 20000, 'allow'], [SS('Bash', 'sleep 25', 'pm3'), MIDNIGHT + 20000, 'allow']]],
   ['pause chain across UTC midnight: three pauses of 10 s, one before midnight and two after it, reach 30 s', [[SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT - 10000, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT, 'allow'], [SS('Bash', 'sleep 10', 'pm4'), MIDNIGHT + 10000, 'deny']]],
+  // Issue #164 (2026-12-20): a shell pause inside a REPL script is counted at the REPL step and again at its inner shell step
+  // when REPL calls are checked back to back. All steps of one chain are at T0 (back to back).
+  ['#164 3 REPL calls of a 9 s shell pause, checked back to back, then their 3 Bash steps: all allowed (27 s)', [[RSH('r1', 9, 'h1', 'a'), T0, 'allow'], [RSH('r2', 9, 'h1', 'b'), T0, 'allow'], [RSH('r3', 9, 'h1', 'c'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 9', 'h1'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 9', 'h1'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 9', 'h1'), T0, 'allow']]],
+  ['#164 2 REPL calls of a 12 s shell pause, then their 2 Bash steps: all allowed (24 s)', [[RSH('r1', 12, 'h2', 'a'), T0, 'allow'], [RSH('r2', 12, 'h2', 'b'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 12', 'h2'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 12', 'h2'), T0, 'allow']]],
+  ['#164 4 REPL calls of a 9 s shell pause: the fourth REPL is denied (36 s)', [[RSH('r1', 9, 'h3', 'a'), T0, 'allow'], [RSH('r2', 9, 'h3', 'b'), T0, 'allow'], [RSH('r3', 9, 'h3', 'c'), T0, 'allow'], [RSH('r4', 9, 'h3', 'd'), T0, 'deny']]],
+  ['#164 a REPL with a 9 s shell pause, its Bash step, then a separate Bash sleep 25 in the same chain: the sleep 25 is denied (34 s)', [[RSH('r1', 9, 'h4', 'a'), T0, 'allow'], [SS('Bash', 'git rev-parse --short HEAD; sleep 9', 'h4'), T0, 'allow'], [SS('Bash', 'sleep 25', 'h4'), T0, 'deny']]],
+  ['#164 one REPL with a 30 s shell pause: denied at the REPL step', [[RSH('r1', 30, 'h5', 'a'), T0, 'deny']]],
 ];
 // Speed: none of these may take the hook near its 10 s limit (round 4: 27.7 s, 7.5 s).
 const timed = [

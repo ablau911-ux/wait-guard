@@ -75,7 +75,11 @@ export class Belt {
     }
     unknown.flush(event);
     // wait-guard.mjs files an allowed pause, so the next call adds it up.
-    if (total > 0 && result.bin !== 'block' && !event.explain) result.pause = total;
+    if (total > 0 && result.bin !== 'block' && !event.explain) {
+      result.pause = total;
+      if (earlier.used) result.used = earlier.used;
+      if (event.tool === config.scriptTool) result.steps = new Set(facts.map(item => item.step).filter(Boolean));
+    }
     return result;
   }
 }
