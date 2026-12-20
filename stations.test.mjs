@@ -3,6 +3,7 @@
 // --explain prints one JSON object and nothing else: {kind, signs: [...], bin: 'pass'|'block'|'note', items: [{station, bin, text}]}.
 // A call that the net does not catch gives signs [] and items []. --explain never changes state.
 import { spawnSync } from 'node:child_process';
+import { ScriptReader } from './src/readers/ScriptReader.mjs';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -46,6 +47,56 @@ function uncaught(name, event) {
 check('inclusive fractional upper bound counts two iterations', js('for (let i = 0; i <= 1.5; i++) await sleep(10000);'), 'pass', 'ShortPause');
 check('inclusive fractional lower bound counts two iterations', js('for (let i = 2; i >= 0.5; i--) await sleep(10000);'), 'pass', 'ShortPause');
 check('inclusive fractional step counts three iterations', js('for (let i = 0; i <= 1; i += 0.5) await sleep(10000);'), 'block');
+// Counted loops with a fractional first, bound or step: the count is what JavaScript's own float arithmetic gives (issue #61), not a closed formula.
+// Known answers from running the plain loops: i<=0.6 +0.1 = 7, i<1 +0.1 = 11, 0.1<i<0.4 +0.1 = 3, 1>i>0.3 -0.1 = 8, 1>=i>=0.3 -0.1 = 8, i<=0.5 +0.1 = 6, 10>=i>=0 -2.5 = 5.
+check('float drift: i <= 0.6 step 0.1 runs 7 times (31.5 s)', js('for (let i = 0; i <= 0.6; i += 0.1) await sleep(4500);'), 'block', 'PauseInLoop');
+check('float drift: i < 1 step 0.1 runs 11 times (30.8 s)', js('for (let i = 0; i < 1; i += 0.1) await sleep(2800);'), 'block', 'PauseInLoop');
+check('float drift: i > 0.3 step -0.1 runs 8 times (32 s)', js('for (let i = 1; i > 0.3; i -= 0.1) await sleep(4000);'), 'block', 'PauseInLoop');
+check('float drift: i >= 0.3 step -0.1 runs 8 times (32 s)', js('for (let i = 1; i >= 0.3; i -= 0.1) await sleep(4000);'), 'block', 'PauseInLoop');
+check('float drift: 0.1 to 0.4 step 0.1 runs 3 times (27 s)', js('for (let i = 0.1; i < 0.4; i += 0.1) await sleep(9000);'), 'pass', 'ShortPause');
+check('float drift: i <= 0.5 step 0.1 runs 6 times (27 s)', js('for (let i = 0; i <= 0.5; i += 0.1) await sleep(4500);'), 'pass', 'ShortPause');
+check('float drift: fractional step down from an integer runs 5 times (30 s)', js('for (let i = 10; i >= 0; i -= 2.5) await sleep(6000);'), 'block', 'PauseInLoop');
+check('float drift: huge fractional loop is a block and stays fast', js('for (let i = 0; i < 1e12; i += 0.5) await sleep(1000);'), 'block', 'PauseInLoop');
+check('integer loop keeps its exact count: 9 times (29.7 s)', js('for (let i = 0; i < 9; i++) await sleep(3300);'), 'pass', 'ShortPause');
+check('integer loop with an empty range runs 0 times', js('for (let i = 5; i < 2; i++) await sleep(60000);'), 'pass');
+
+// Running out of the step budget must never decide a block (issue #61 follow-up): a loop that does not fit the
+// budget keeps a finite upper bound, the closed-formula count plus one, and spends no budget.
+let plainRuns = 0;
+for (let i = 0; i < 1; i += 0.1) plainRuns++;
+const cappedReader = new ScriptReader();
+check('float drift: large literal counter advances by one, not 1.25 (30 s)', js('for (let i = 4503599627370496; i < 4503599627370596; i += 1.25) await sleep(300);'), 'block', 'PauseInLoop');
+const noBudgetReader = new ScriptReader();
+noBudgetReader.loopSteps = 0;
+if (noBudgetReader.countFloatLoop(0, 3, 0.5, '<', 6) !== 6) fail('exact binary steps need no budget', 'expected 6');
+else passed++;
+const largeReader = new ScriptReader();
+largeReader.loopSteps = 0;
+if (largeReader.countFloatLoop(4503599627370496, 4503599627370596, 1.25, '<', 80) < 100) fail('large counter fallback bounds drift', 'expected at least 100');
+else passed++;
+cappedReader.loopSteps = 2;
+const capped = cappedReader.countFloatLoop(0, 1, 0.1, '<', 10);
+if (!Number.isFinite(capped) || capped < plainRuns) fail('float cap returns a finite upper bound', 'got ' + capped + ', the plain loop runs ' + plainRuns + ' times');
+else passed++;
+if (cappedReader.loopSteps !== 2) fail('float cap leaves the budget unspent', 'budget ' + cappedReader.loopSteps + ', want 2');
+else passed++;
+// A loop that fits is counted with the real float steps and spends exactly those steps.
+const fitReader = new ScriptReader();
+fitReader.loopSteps = 100;
+const fitted = fitReader.countFloatLoop(0, 1, 0.1, '<', 10);
+if (fitted !== plainRuns || fitReader.loopSteps !== 100 - plainRuns) fail('float budget spent by a loop that fits', 'count ' + fitted + ' (want ' + plainRuns + '), budget ' + fitReader.loopSteps + ' (want ' + (100 - plainRuns) + ')');
+else passed++;
+// A counter the step cannot move is known at the start and needs no budget.
+const emptyReader = new ScriptReader();
+emptyReader.loopSteps = 0;
+if (emptyReader.countFloatLoop(1e16, 1e16, 0.1, '<=', 1e17) !== Infinity || emptyReader.loopSteps !== 0) fail('float stall at the start needs no budget', 'expected Infinity and budget 0');
+else passed++;
+check('stalled fractional counter never terminates', js('for (let i = 1e16; i <= 1e16; i += 0.1) await sleep(1000);'), 'block', 'PauseInLoop');
+// Pause-free fractional loops use up the step budget. A later loop must still be counted, never blocked for the spent budget.
+const pauseFree = 'for (let i = 0; i < 15000; i += 0.5) { n++; }\n'.repeat(5);
+check('float budget: five pause-free loops do not block a later short loop (6 x 4 s = 24 s)', js(pauseFree + 'for (let i = 0; i < 3; i += 0.5) await sleep(4000);'), 'pass', 'ShortPause');
+check('float budget: five pause-free loops, then a later long loop still blocks (7 x 4.3 s = 30.1 s)', js(pauseFree + 'for (let i = 0; i < 3.5; i += 0.5) await sleep(4300);'), 'block', 'PauseInLoop');
+check('float budget: a loop larger than the budget with a zero-length pause passes', js('for (let i = 0; i < 100000; i += 0.5) await sleep(0);'), 'pass', 'ShortPause');
 
 // ---- the net: no sign, no work
 uncaught('net: git status', sh('git status'));
