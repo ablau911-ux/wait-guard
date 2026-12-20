@@ -193,6 +193,23 @@ function rangeLength(first, last, step) {
 }
 
 function loopCount(header, numbers) {
+  const each = /^foreach\s+\(\s*\$\w+\s+in\s+([\s\S]+)\)$/i.exec(header);
+  if (each) {
+    const collection = each[1].trim();
+    const bounds = /^([+-]?\d+)\s*\.\.\s*([+-]?\d+)$/.exec(collection);
+    if (bounds) return rangeLength(+bounds[1], +bounds[2]);
+    const array = /^@\(([\s\S]*)\)$/.exec(collection);
+    const items = (array ? array[1] : collection).trim();
+    // Consume whole literals before looking for commas. Reject interpolation.
+    const literal = /\s*(?:[+-]?\d+(?:\.\d+)?|'(?:''|[^'])*'|"(?:""|\x60[^\r\n]|[^"$\x60])*")\s*/y;
+    let count = 0;
+    while (literal.test(items)) {
+      count++;
+      if (literal.lastIndex === items.length) return count;
+      if (items[literal.lastIndex++] !== ',') return NaN;
+    }
+    return NaN;
+  }
   const range = /(?<!\d)(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?/.exec(header);
   if (range) return rangeLength(+range[1], +range[2], range[3]);
   const seq = sequence.exec(header);
@@ -213,7 +230,11 @@ function loopCount(header, numbers) {
   if (counter) return Math.max(0, +counter[3] - counter[1] + Number(/=|le/.test(counter[2])));
   const list = /^for\s+\w+\s+in\s+(.+)$/i.exec(header);
   if (!list || /[$*?]/.test(list[1])) return NaN;
-  return list[1].replace(/[{}]/g, '').split(/[\s,]+/).length;
+  return listLength(list[1]);
+}
+
+function listLength(items) {
+  return items.replace(/[{}]/g, '').split(/[\s,]+/).length;
 }
 
 // Return the position after a balanced substitution or header. Quotes in it
@@ -636,7 +657,8 @@ export class ShellReader {
         }
       }
       const job = shell.job.includes(head);
-      const pipeline = shell.pipelineLoop.includes(head) && end === '{';
+      const statement = head === 'foreach' && words[1]?.startsWith('(');
+      const pipeline = !statement && shell.pipelineLoop.includes(head) && end === '{';
       const loop = pipeline || shell.loop.includes(head) || (head === 'do' && end === '{');
       const group = end === '(' || end === '{';
       const cmdDo = head === 'for' ? words.indexOf('do') : -1;
@@ -895,6 +917,16 @@ export class ShellReader {
       if (asyncPause.test(name) && !awaitedPause.test(args.slice(1).join(' '))) return;
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (shell.pauses.includes(name)) {
+      if (context.powershell) {
+        for (const [index, arg] of args.entries()) {
+          const colon = arg.indexOf(':');
+          if (colon < 1) continue;
+          const key = arg.slice(0, colon).toLowerCase();
+          if (!shell.secondFlags.includes(key) && !shell.msFlags.includes(key)) continue;
+          args.splice(index, 1, key, arg.slice(colon + 1));
+          break;
+        }
+      }
       const flag = args.findIndex(arg => shell.secondFlags.includes(arg.toLowerCase()) || shell.msFlags.includes(arg.toLowerCase()));
       const unit = shell.msFlags.includes(args[flag]?.toLowerCase()) ? 'ms' : shell.pauseUnits[name] ?? 's';
       let ms = this.duration(args[flag + 1], unit);

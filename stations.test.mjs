@@ -222,6 +222,27 @@ check('PauseInLoop: brace variable in the header', sh('while ! curl -sf http://l
 check('PauseInLoop: PowerShell do until', ps('do { Start-Sleep 2 } until (Test-Path done.txt)'), 'block', 'PauseInLoop');
 check('PauseInLoop: PowerShell ForEach-Object, 30 times 1 s', ps('1..30 | ForEach-Object { Start-Sleep 1 }'), 'block', 'PauseInLoop');
 
+check('#142 1: Start-Sleep -Milliseconds:500', ps('Start-Sleep -Milliseconds:500'), 'pass');
+check('#142 2: Start-Sleep -Seconds:2', ps('Start-Sleep -Seconds:2'), 'pass');
+check('#142 3: Start-Sleep -s:2', ps('Start-Sleep -s:2'), 'pass');
+check('#142 4: Start-Sleep -m:500', ps('Start-Sleep -m:500'), 'pass');
+check('#142 5: Start-Sleep -Seconds:60', ps('Start-Sleep -Seconds:60'), 'block', 'LongPause');
+check('#142 6: Start-Sleep -Seconds:$x', ps('Start-Sleep -Seconds:$x'), 'block', 'PauseOfUnknownLength');
+check('#135 7: foreach ($i in 1..16) { Start-Sleep -Milliseconds 500 }', ps('foreach ($i in 1..16) { Start-Sleep -Milliseconds 500 }'), 'pass');
+check('#135 8: foreach ($i in 1..3) { npm test; Start-Sleep 2 }', ps('foreach ($i in 1..3) { npm test; Start-Sleep 2 }'), 'pass');
+check('#135 9: foreach ($x in @(1,2,3)) { Start-Sleep 5 }', ps('foreach ($x in @(1,2,3)) { Start-Sleep 5 }'), 'pass');
+check('#135 10: foreach ($i in 1..100) { Start-Sleep 2 }', ps('foreach ($i in 1..100) { Start-Sleep 2 }'), 'block', 'PauseInLoop');
+check('#135 11: foreach ($i in $list) { Start-Sleep 2 }', ps('foreach ($i in $list) { Start-Sleep 2 }'), 'block', 'PauseInLoop');
+check('#135 12: foreach ($i in 1..$n) { Start-Sleep 2 }', ps('foreach ($i in 1..$n) { Start-Sleep 2 }'), 'block', 'PauseInLoop');
+check('#142 13: Start-Sleep -Seconds 2', ps('Start-Sleep -Seconds 2'), 'pass');
+check('#135 14: for ($i = 0; $i -lt 16; $i++) { Start-Sleep -Milliseconds 500 }', ps('for ($i = 0; $i -lt 16; $i++) { Start-Sleep -Milliseconds 500 }'), 'pass');
+check('#135 15: 1..16 | ForEach-Object { Start-Sleep -Milliseconds 500 }', ps('1..16 | ForEach-Object { Start-Sleep -Milliseconds 500 }'), 'pass');
+check(`#135 16: foreach ($x in @("a","b")) { Start-Sleep 5 }`, ps(`foreach ($x in @("a","b")) { Start-Sleep 5 }`), 'pass');
+check(`#135 17: foreach ($svc in @('api','web','db')) { Restart-Service $svc; Start-Sleep 3 }`, ps(`foreach ($svc in @('api','web','db')) { Restart-Service $svc; Start-Sleep 3 }`), 'pass');
+check(`#135 18: foreach ($f in "a.txt","b.txt") { Start-Sleep 2 }`, ps(`foreach ($f in "a.txt","b.txt") { Start-Sleep 2 }`), 'pass');
+check(`#135 19: foreach ($x in @("a","b")) { Start-Sleep 60 }`, ps(`foreach ($x in @("a","b")) { Start-Sleep 60 }`), 'block', 'PauseInLoop');
+check(`#135 20: foreach ($x in @(Get-ChildItem)) { Start-Sleep 5 }`, ps(`foreach ($x in @(Get-ChildItem)) { Start-Sleep 5 }`), 'block', 'PauseInLoop');
+
 check('PauseOfUnknownLength: variable with no value', sh('sleep $N'), 'block', 'PauseOfUnknownLength');
 check('PauseOfUnknownLength: PowerShell variable', ps('Start-Sleep -Seconds $wait'), 'block', 'PauseOfUnknownLength');
 
