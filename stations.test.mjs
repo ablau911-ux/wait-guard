@@ -1018,6 +1018,94 @@ check('Promise.any of an empty array rejects at once', js('await Promise.any([])
 check('Promise.race with a member that can finish', js('await Promise.race([work()])'), 'pass');
 check('a quoted never-settling promise is only a mention', js("await write('a.js', 'await new Promise(() => {})')"), 'pass', 'MentionOnly');
 
+// ---- issue 85 (2026-12-20): a server or a prompt that never ends by itself, awaited in the foreground, holds the turn until the shell's own 10 minute limit.
+// Each must answer as an endless follow. A limit under 30 s, the background, or no await keeps the call allowed.
+for (const [n, e] of [
+  ['REPL awaited pnpm dev', js('await ' + tpl('pnpm dev'))],
+  ['REPL awaited python -m http.server', js('await ' + tpl('python -m http.server 8999'))],
+  ['REPL awaited node setInterval', js('await ' + tpl('node -e "setInterval(()=>{},1000)"'))],
+  ['Bash cmd //c pause', sh('cmd //c pause')],
+  ['PowerShell Read-Host', ps('Read-Host "x"')],
+  ['Bash less +F', sh('less +F app.log')],
+  ['REPL awaited tools.Bash pnpm dev', js("await tools.Bash({command: 'pnpm dev'})")],
+  ['REPL awaited tools.PowerShell Read-Host', js("await tools.PowerShell({command: 'Read-Host x'})")],
+  ['REPL awaited function form with no limit', js("await $('pnpm dev')")],
+  ['REPL awaited with a limit of 60 s', js('await ' + tpl('pnpm dev') + '.timeout(60000)')],
+  ['REPL awaited with the shell limit of 10 minutes', js('await ' + tpl('pnpm dev') + '.timeout(600000)')],
+  ['REPL awaited function form with a limit of 90 s', js("await $('pnpm dev', 90000)")],
+  ['door ctx_execute pnpm dev', door(CTX, { language: 'shell', code: 'pnpm dev' })],
+  ['behind cd and &&', sh('cd web && pnpm dev')],
+  ['inside bash -c', sh("bash -c 'pnpm dev'")],
+  ['behind powershell -Command', sh('powershell -NoProfile -Command Read-Host')],
+  ['PowerShell Read-Host behind an assignment', ps('$name = Read-Host -Prompt "Name"')],
+  ['PowerShell pause', ps('pause')],
+  ['Bash pause', sh('pause')],
+  ['cmd /c pause', sh('cmd /c pause')],
+  ['cmd /c "pause"', sh('cmd /c "pause"')],
+  ['node --eval setInterval', sh('node --eval "setInterval(() => {}, 1000)"')],
+  ['node -e setInterval with a named callback', sh("node -e 'setInterval(tick, 500)'")],
+  ['node -e setInterval(f, 1000)', sh('node -e "setInterval(f, 1000)"')],
+  ['node -e setInterval with process.exit only in a string', sh('node -e "setInterval(f, 1000); console.log(\'process.exit\')"')],
+]) check('EndlessFollow: ' + n, e, 'block', 'EndlessFollow');
+for (const c of ['npm run dev', 'pnpm dev', 'yarn dev', 'bun dev', 'pnpm run dev', 'yarn run dev', 'bun run dev', 'pnpm dev --port 3000', 'npm run dev -- --host', 'vite', 'vite --port 3000', 'vite preview', 'next dev', 'next dev -p 4000', 'npx vite', 'npx next dev', './node_modules/.bin/vite']) check('EndlessFollow: dev server ' + c, sh(c), 'block', 'EndlessFollow');
+for (const c of ['python3 -m http.server', 'python3.12 -m http.server 8000 --bind 127.0.0.1', 'py -3 -m http.server', 'python -m http.server 8000', 'python -u -m http.server', 'npx serve', 'npx serve dist', 'npx -y serve dist', 'npx --yes --package foo serve', 'serve dist', 'http-server -p 8080', 'npx http-server']) check('EndlessFollow: static server ' + c, sh(c), 'block', 'EndlessFollow');
+// allowed: the background, or a limit under 30 s that moves the call to the background
+check('BackgroundJob: pnpm dev with run_in_background', sh('pnpm dev', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+check('BackgroundJob: pnpm dev with a trailing ampersand', sh('pnpm dev &'), 'pass', 'BackgroundJob');
+check('BackgroundJob: python http.server behind nohup', sh('nohup python -m http.server 8999 > srv.log 2>&1 &'), 'pass', 'BackgroundJob');
+check('BackgroundJob: PowerShell Start-Job around pnpm dev', ps('Start-Job { pnpm dev }'), 'pass', 'BackgroundJob');
+check('BackgroundJob: tools.Bash pnpm dev with run_in_background', js("await tools.Bash({command: 'pnpm dev', run_in_background: true})"), 'pass', 'BackgroundJob');
+check('BackgroundJob: door ctx_execute pnpm dev in the background', door(CTX, { language: 'shell', code: 'pnpm dev', background: true }), 'pass', 'BackgroundJob');
+check('ShortPause: awaited pnpm dev with .timeout(3000)', js('await ' + tpl('pnpm dev') + '.timeout(3000)'), 'pass', 'ShortPause');
+check('ShortPause: python http.server with .timeout(3000) before nothrow', js('await ' + tpl('python -m http.server 8999') + '.timeout(3000).nothrow()'), 'pass', 'ShortPause');
+check('ShortPause: node setInterval with .nothrow() then .timeout(29000)', js('await ' + tpl('node -e "setInterval(()=>{},1000)"') + '.nothrow().timeout(29000)'), 'pass', 'ShortPause');
+check('ShortPause: function form with a limit of 3 s', js("await $('pnpm dev', 3000)"), 'pass', 'ShortPause');
+check('ShortPause: timeout 5 python -m http.server', sh('timeout 5 python -m http.server'), 'pass', 'ShortPause');
+check('ShortPause: timeout 10 pnpm dev', sh('timeout 10 pnpm dev'), 'pass', 'ShortPause');
+// allowed: nothing that stays in the foreground, or no await, or help and version output
+for (const [n, e] of [
+  ['pnpm dev --help', sh('pnpm dev --help')],
+  ['npm run dev -- --version', sh('npm run dev -- --version')],
+  ['pnpm build', sh('pnpm build')],
+  ['npm run build', sh('npm run build')],
+  ['npm start is left alone', sh('npm start')],
+  ['vite build', sh('vite build')],
+  ['vite --version', sh('vite --version')],
+  ['npx vite build', sh('npx vite build')],
+  ['python -m http.server --help', sh('python -m http.server --help')],
+  ['python -m unittest', sh('python -m unittest discover')],
+  ['http-server --help', sh('http-server --help')],
+  ['python -m unittest http.server: the module is the word after -m', sh('python -m unittest http.server')],
+  ['npx echo serve: the program is the first word after npx', sh('npx echo serve')],
+  ['npx -p serve echo hi: the value of -p is not the program', sh('npx -p serve echo hi')],
+  ['node -e setInterval( inside a string', sh("node -e 'console.log(\"setInterval(\")'")],
+  ['node -e setInterval( inside a comment', sh("node -e 'console.log(1) // setInterval(f, 5)'")],
+  ['less --version', sh('less --version')],
+  ['less without a follow', sh('less app.log')],
+  ['ls piped into less', sh('ls | less')],
+  ['Get-Help Read-Host', ps('Get-Help Read-Host')],
+  ['echo of the words', sh('echo "pnpm dev"')],
+  ['commit message with the words', sh('git commit -m "Run pnpm dev, python -m http.server and cmd /c pause"')],
+  ['grep for the words', sh('grep -rn "Read-Host" scripts/')],
+  ['node -e without a timer', sh('node -e "console.log(1)"')],
+  ['node setInterval stopped by clearInterval', sh('node -e "const t = setInterval(() => { clearInterval(t) }, 500)"')],
+  ['node setInterval stopped by process.exit', sh('node -e "setInterval(() => {}, 500); process.exit(0)"')],
+  ['node setInterval that is unreferenced', sh('node -e "setInterval(() => {}, 500).unref()"')],
+  ['REPL pnpm dev not awaited', js(tpl('pnpm dev') + '; log(1)')],
+  ['REPL pnpm dev stored and never awaited', js('const p = ' + tpl('pnpm dev') + '; log(p)')],
+  ['REPL a string that holds the command', js('log("pnpm dev")')],
+  ['REPL awaited pnpm build', js('await ' + tpl('pnpm build'))],
+]) check('pass: ' + n, e, 'pass');
+noNote('no note: /dev/null in a redirect', sh('curl -s localhost:3000 > /dev/null'));
+noNote('no note: a path under /dev', sh('ls /dev/null'));
+answer('issue 85: a foreground dev server is denied', sh('pnpm dev'), 'deny');
+answer('issue 85: a dev server in the background is allowed', sh('pnpm dev', 'Bash', { run_in_background: true }), 'allow');
+answer('issue 85: a dev server with a limit of 3 s is allowed', js('await ' + tpl('pnpm dev') + '.timeout(3000)'), 'allow');
+{
+  const r = plain(sh('python -m http.server 8999'));
+  if (r.status === 0 && r.stdout.includes('"deny"') && r.stdout.includes('[station: EndlessFollow]')) passed++; else fail('issue 85: the deny reason names EndlessFollow', r.stdout.slice(0, 160));
+}
+
 // ---- the plain answer names the station
 {
   const r = plain(sh('sleep 45'));
