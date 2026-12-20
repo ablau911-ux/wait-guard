@@ -372,7 +372,7 @@ function timed(ev, dir = newDir()) { const po = plain(ev, T0, dir); return { po,
 const expect = (name, ok, text) => ok ? passed++ : fail(name, text);
 const quiet = (name, ev) => { const r = timed(ev); expect(name, clean(r.po) && r.said.trim() === '' && r.files.length === 0, 'said ' + r.said.slice(0, 80) + ' files ' + r.files.join()); };
 { const r = timed(post('Bash', { command: 'npm test' }, 95000));
-  expect('clock: a build of 95 s gets one line in the slow list', clean(r.po) && r.lines.length === 1 && r.lines[0].tool === 'Bash' && r.lines[0].ms === 95000 && r.lines[0].noted === false && String(r.lines[0].text).startsWith('npm test') && Array.isArray(r.lines[0].signs) && Number.isFinite(r.lines[0].at), JSON.stringify(r.lines) + ' status ' + r.po.status);
+  expect('clock: a build of 95 s gets one line in the slow list', clean(r.po) && r.lines.length === 1 && r.lines[0].tool === 'Bash' && r.lines[0].ms === 95000 && r.lines[0].noted === false && r.lines[0].text === 'npm' && Array.isArray(r.lines[0].signs) && Number.isFinite(r.lines[0].at), JSON.stringify(r.lines) + ' status ' + r.po.status);
   expect('clock: a long build gets no message', r.said.trim() === '', r.said.slice(0, 120));
   expect('clock: the slow list is the only file it writes', r.files.join() === 'slow.jsonl', r.files.join()); }
 quiet('clock: a call of 5 s writes nothing', post('Bash', { command: 'npm test' }, 5000));
@@ -396,7 +396,7 @@ quiet('clock: a door background job is not timed', post(CTX, { language: 'shell'
 { const r = timed(post('Poll', {}, 60000));
   expect('clock: Poll writes collection evidence but is not timed', clean(r.po) && r.said.trim() === '' && r.lines.length === 0 && r.files.length === 1 && r.files[0].endsWith('.log') && JSON.parse(readFileSync(join(r.dir, r.files[0]), 'utf8').trim())[0] === 'COLLECT', r.files.join()); }
 quiet('clock: a tool the guard does not check is not timed', post('Read', { file_path: 'x' }, 95000));
-{ const r = timed(post(CTX, { language: 'shell', code: 'npm test' }, 40000)); expect('clock: a door call is timed', r.lines.length === 1 && r.lines[0].tool === CTX && r.lines[0].ms === 40000 && String(r.lines[0].text).startsWith('npm test'), JSON.stringify(r.lines)); }
+{ const r = timed(post(CTX, { language: 'shell', code: 'npm test' }, 40000)); expect('clock: a door call is timed', r.lines.length === 1 && r.lines[0].tool === CTX && r.lines[0].ms === 40000 && r.lines[0].text === 'npm', JSON.stringify(r.lines)); }
 { const r = timed(post(BW, { operation: 'for_condition', wait: { condition: 'load_state', load_state: { state: 'load' } } }, 45000)); expect('clock: a browser wait with no limit that ran 45 s gets the message', /45 s/.test(r.said) && r.lines.length === 1 && r.lines[0].noted === true, r.said.slice(0, 120) + JSON.stringify(r.lines)); }
 { const r = timed(post('Bash', { command: 'npm test -- ' + 'x'.repeat(5000) }, 40000)); expect('clock: the text in the slow list is cut short', r.lines.length === 1 && String(r.lines[0].text).length <= 300, r.lines.length + ' lines, text ' + (r.lines[0] ? String(r.lines[0].text).length : 0)); }
 { const r = timed(post('Bash', { command: 'sleep 45' }, 46000)); expect('clock: an end event never denies', clean(r.po) && !/"deny"/.test(r.said), r.said.slice(0, 120)); }
@@ -409,6 +409,41 @@ quiet('clock: a tool the guard does not check is not timed', post('Read', { file
   expect('clock: two slow calls give two lines', r.lines.length === 2 && r.lines[0].ms === 40000 && r.lines[1].ms === 91000, JSON.stringify(r.lines.map(x => x.ms))); }
 { const d = newDir(); const ev = post('REPL', { code: 'const x = await build(); x' }, 35000); const r = timed(ev, d);
   expect('clock: a script call that held 35 s is in the slow list', r.lines.length === 1 && r.lines[0].tool === 'REPL' && r.lines[0].ms === 35000, JSON.stringify(r.lines)); }
+
+// ---- issue 39: the slow list and the unknown list keep the first word of a call and nothing after it (the rest of a command or a script can hold a secret)
+// First word = the first whitespace-separated word with no "=" in it, cut to firstWordChars of src/config.json; no such word gives ''.
+const firstWordChars = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'src', 'config.json'), 'utf8')).firstWordChars;
+const rawList = (dir, name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '';
+function keepsOnly(name, tool, input, ms, word, hidden) {
+  const r = timed(post(tool, input, ms)); const raw = rawList(r.dir, 'slow.jsonl');
+  expect(name, clean(r.po) && r.lines.length === 1 && r.lines[0].text === word && hidden.every(h => !raw.includes(h)), 'rows ' + raw.slice(0, 240));
+}
+expect('config: firstWordChars is a positive whole number', Number.isInteger(firstWordChars) && firstWordChars > 0, String(firstWordChars));
+keepsOnly('slow list: a flag with a secret keeps the tool name only', 'Bash', { command: 'npm test --token=abc123 --long-arg' }, 95000, 'npm', ['abc123', 'long-arg', '--token']);
+keepsOnly('slow list: a leading assignment is skipped and its value never kept', 'Bash', { command: 'TOKEN=abc123 npm run build' }, 95000, 'npm', ['abc123', 'TOKEN']);
+keepsOnly('slow list: a PowerShell assignment is skipped and its value never kept', 'PowerShell', { command: "$env:KEY='abc123'; npm test" }, 95000, 'npm', ['abc123', 'KEY']);
+keepsOnly('slow list: a text of assignments only keeps an empty text', 'Bash', { command: 'TOKEN=abc123 KEY=xyz789' }, 95000, '', ['abc123', 'xyz789', 'TOKEN']);
+keepsOnly('slow list: a first word on a later line is still the first word', 'Bash', { command: '\n  KEY=abc123\n  npm test' }, 95000, 'npm', ['abc123', 'KEY']);
+keepsOnly('slow list: a script keeps its first word only', 'REPL', { code: "const token = 'abc123'; await build()" }, 95000, 'const', ['abc123', 'token']);
+keepsOnly('slow list: a door call keeps its first word only', CTX, { language: 'shell', code: 'TOKEN=abc123 npm test' }, 40000, 'npm', ['abc123', 'TOKEN']);
+{ const r = timed(post('Bash', { command: 'x'.repeat(5000) + ' --token=abc123' }, 95000)); const raw = rawList(r.dir, 'slow.jsonl');
+  expect('slow list: a first word of 5,000 characters is cut to firstWordChars', r.lines.length === 1 && Number.isInteger(firstWordChars) && r.lines[0].text === 'x'.repeat(firstWordChars) && !raw.includes('abc123'), 'text length ' + (r.lines[0] ? String(r.lines[0].text).length : 0)); }
+{ const r = timed(post('Bash', { command: 'mytool sleep 60 --apikey=hunter2 deploytarget' }, 62000)); const raw = rawList(r.dir, 'slow.jsonl');
+  expect('slow list: a noted call keeps its first word only', clean(r.po) && r.lines.length === 1 && r.lines[0].noted === true && r.lines[0].text === 'mytool' && !/hunter2|deploytarget|apikey/.test(raw + r.said), 'rows ' + raw.slice(0, 240) + ' said ' + r.said.slice(0, 120)); }
+
+// Quoted assignment values must never become the stored word.
+{
+  const { UnknownBin } = await import('./src/UnknownBin.mjs');
+  for (const source of ['KEY="a b" npm test', "KEY='a b' npm test", 'KEY="a \\"b c" npm test', 'KEY="a b']) {
+    const word = source.endsWith('test') ? 'npm' : '';
+    expect('first word: quoted assignment ' + source, UnknownBin.firstWord(source) === word, JSON.stringify(UnknownBin.firstWord(source)));
+  }
+  keepsOnly('slow list: quoted assignment stays private', 'Bash', { command: 'KEY="a b" npm test' }, 95000, 'npm', ['KEY', 'b"']);
+  const bin = new UnknownBin();
+  const source = 'KEY="' + 'x'.repeat(290) + ' private tail" mytool sleep 60';
+  bin.note({ now: T0, tool: 'Bash', hook: 'PreToolUse' }, [], { text: source });
+  expect('unknown list: parse full assignment before shortening', JSON.parse(bin.lines[0]).text === 'mytool', bin.lines[0]);
+}
 
 // ---- round 7: reader holes seen while checking the build (PLAN-round7.md section 3b)
 check('door ctx_execute: a language the table does not name is read as shell', door(CTX, { language: 'bash', code: 'sleep 45' }), 'block', 'LongPause');
@@ -431,6 +466,18 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   let ok = false; try { ok = lines.length === 1 && JSON.parse(lines[0]).tool === 'Bash'; } catch { ok = false; }
   if (ok) passed++; else fail('UnknownBin: one line in unknown.jsonl after the plain call', 'got ' + lines.length + ' lines');
 }
+
+// ---- issue 39: the unknown list keeps the first word of a noted call only
+{
+  const dir = newDir();
+  const call = sh('mytool sleep 60 --apikey=hunter2 deploytarget');
+  check('UnknownBin: a noted call with a secret-looking argument', call, 'note', 'UnknownBin', T0, dir);
+  plain(call, T0, dir);
+  const raw = rawList(dir, 'unknown.jsonl'); let rows = []; try { rows = raw.split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { rows = []; }
+  expect('unknown list: the row keeps the first word only', rows.length === 1 && rows[0].tool === 'Bash' && rows[0].text === 'mytool', 'rows ' + raw.slice(0, 240));
+  expect('unknown list: no later word of the call is in the file', raw !== '' && !/hunter2|deploytarget|apikey/.test(raw), 'rows ' + raw.slice(0, 240));
+  const shown = (explain(call, T0, newDir()).items || []).find(i => i.station === 'UnknownBin');
+  expect('unknown list: the text given to --explain stays whole', !!shown && String(shown.text).includes('hunter2'), JSON.stringify(shown)); }
 
 // ---- poll belt (each case in its own state folder)
 {

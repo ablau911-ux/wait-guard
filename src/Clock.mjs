@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from './HookEvent.mjs';
+import { UnknownBin } from './UnknownBin.mjs';
 
 const { clock } = config;
 
@@ -15,7 +16,7 @@ export class Clock {
     const result = await inspect(event);
     if (event.background || result.background) return;
     const noted = result.bin === 'note';
-    this.slow(dir, { at: now, tool, ms, noted, signs: result.signs, text: event.text.slice(0, config.previewChars) });
+    this.slow(dir, { at: now, tool, ms, noted, signs: result.signs, text: UnknownBin.firstWord(event.text) });
     if (!noted) return;
     const seconds = Math.floor(ms / config.shell.units.s);
     return { hookSpecificOutput: {

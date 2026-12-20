@@ -3,6 +3,7 @@
   "maxDepth": 64,
   "maxExpansionChars": 2097152,
   "previewChars": 300,
+  "firstWordChars": 40,
   "unknownLines": 20,
   "unknownBytes": 1048576,
   "maxHelperSteps": 180000,
