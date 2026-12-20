@@ -6,6 +6,7 @@
   "unknownLines": 20,
   "unknownBytes": 1048576,
   "maxHelperSteps": 180000,
+  "scriptFileMaxBytes": 65536,
   "pollTool": "Poll",
   "scriptTool": "REPL",
   "pollSources": ["mcp__serena__", "mcp__gitea__"],
@@ -64,6 +65,8 @@
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
   "shapes": {
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
+    "script file": "(?<![\\w.-])(?:bash|sh|zsh|dash|ksh|node\\d*|python[\\d.]*)(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?[^\\s;&|]*\\.(?:sh|bash|js|mjs|cjs|py)(?![\\w.])",
+    "makefile": "(?<![\\w.-])make(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?(?:-f|--file|--makefile)\\s+[^\\s;&|]",
     "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+"
   },
   "shell": {
@@ -137,6 +140,13 @@
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
     "interpreters": { "python": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "php": "-r" },
+    "make": "make",
+    "scriptFiles": {
+      "shell": { "skip": ["-n"] },
+      "node": { "extensions": [".js", ".mjs", ".cjs"], "skip": ["--check", "-c"] },
+      "python": { "extensions": [".py"] },
+      "make": { "flags": ["-f", "--file", "--makefile"], "skip": ["-n", "--dry-run", "--just-print", "--recon", "-C", "--directory"] }
+    },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],

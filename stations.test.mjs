@@ -3,9 +3,9 @@
 // --explain prints one JSON object and nothing else: {kind, signs: [...], bin: 'pass'|'block'|'note', items: [{station, bin, text}]}.
 // A call that the net does not catch gives signs [] and items []. --explain never changes state.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const HOOK = process.env.WAIT_GUARD_HOOK || join(dirname(fileURLToPath(import.meta.url)), 'wait-guard.mjs');
 const B = String.fromCharCode(96), D = '$' + '{';
@@ -433,6 +433,93 @@ for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sle
   const r = spawnSync(process.execPath, [HOOK], { input: '\ufeff' + JSON.stringify(sh(command)), encoding: 'utf8', timeout: 5000, env: { ...process.env, WAIT_GUARD_STATE_DIR: shared } });
   const decision = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision : 'allow';
   if (r.status === 0 && decision === want) passed++; else fail('BOM event: ' + command, decision + ', want ' + want);
+}
+
+// Issue #86: a small local file that an interpreter runs is read before the call is judged: bash or sh on a file,
+// node on .js/.mjs/.cjs, python on .py, and make -f on a makefile (its named target, else its first target).
+// The files are written by this test into its own temp directory; the hook only reads them (it never writes or runs them).
+// Relative paths start at the "cwd" field of the call, else at the hook's own directory. Depth is one.
+// A missing file, a file over scriptFileMaxBytes (65536) and a dry run (bash -n, node --check, make -n) are read as before.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'wg-files-'));
+  const fixed = name => join(dir, name).replaceAll('\\', '/');
+  const put = (name, text) => { writeFileSync(join(dir, name), text); return '"' + fixed(name) + '"'; };
+  const inDir = (event, cwd = dir) => ({ ...event, cwd });
+  const asToday = (name, event) => {
+    const r = explain(event);
+    if (r.bin === 'pass' && r.code === 0 && !r.err && !(r.items || []).length) passed++;
+    else fail(name, 'want pass and no item; got bin ' + r.bin + ' items ' + JSON.stringify(r.items) + ' stderr ' + JSON.stringify(r.err));
+  };
+  const timer = ms => 'setTimeout(() => {}, ' + ms + ');\n';
+  const s60 = put('s60.sh', 'sleep 60\n');
+  const s20 = put('s20.sh', 'sleep 20\n');
+  const s2 = put('s2.sh', 'sleep 2\n');
+  const m60 = put('s60.mjs', timer(60000));
+  const m20 = put('s20.mjs', timer(20000));
+  const m2 = put('s2.mjs', timer(2000));
+  const p60 = put('s60.py', 'import time\ntime.sleep(60)\n');
+  const p2 = put('s2.py', 'import time\ntime.sleep(2)\n');
+  const makefile = put('Makefile', 'all:\n\t@echo all\n\nwait:\n\t@sleep 60\n\nquick:\n\t-sleep 2\n');
+  const limit = 65536;
+
+  check('script file: bash runs a file that sleeps 60 s', inDir(sh('bash ' + s60)), 'block', 'LongPause');
+  check('script file: sh runs a file that sleeps 60 s', inDir(sh('sh ' + s60)), 'block', 'LongPause');
+  check('script file: a file with CRLF line ends', inDir(sh('bash ' + put('crlf.sh', 'sleep 60\r\n'))), 'block', 'LongPause');
+  check('script file: the PowerShell tool runs bash on the file', inDir(ps('bash ' + s60)), 'block', 'LongPause');
+  check('script file: behind a flag and a wrapper', inDir(sh('env FOO=1 bash -e ' + s60)), 'block', 'LongPause');
+  check('script file: node runs a .mjs file with a 60 s timer', inDir(sh('node ' + m60)), 'block', 'LongPause');
+  check('script file: node runs a .js file with a 60 s timer', inDir(sh('node ' + put('s60.js', timer(60000)))), 'block', 'LongPause');
+  check('script file: node runs a .cjs file with a 60 s timer', inDir(sh('node ' + put('s60.cjs', timer(60000)))), 'block', 'LongPause');
+  check('script file: python runs a file that sleeps 60 s', inDir(sh('python ' + p60)), 'block', 'LongPause');
+  check('script file: python3 runs a file that sleeps 60 s', inDir(sh('python3 ' + p60)), 'block', 'LongPause');
+  check('script file: make runs the recipe of the named target', inDir(sh('make -f ' + makefile + ' wait')), 'block', 'LongPause');
+  check('script file: make runs the first target when none is named', inDir(sh('make -f ' + put('first.mk', 'slow:\n\tsleep 60\n\nother:\n\techo hi\n'))), 'block', 'LongPause');
+  check('script file: make with a short target passes', inDir(sh('make -f ' + makefile + ' quick')), 'pass', 'ShortPause');
+  asToday('script file: make with a target that never sleeps', inDir(sh('make -f ' + makefile + ' all')));
+
+  check('script file: a file that sleeps 2 s passes', inDir(sh('bash ' + s2)), 'pass', 'ShortPause');
+  check('script file: a Node file with a 2 s timer passes', inDir(sh('node ' + m2)), 'pass', 'ShortPause');
+  check('script file: a Python file that sleeps 2 s passes', inDir(sh('python ' + p2)), 'pass', 'ShortPause');
+  check('script file: a deadline of 10 s caps the file', inDir(sh('timeout 10 bash ' + s60)), 'pass', 'ShortPause');
+
+  check('script file: a relative path starts at the cwd of the call', inDir(sh('sh "s60.sh"')), 'block', 'LongPause');
+  const near = relative(process.cwd(), join(dir, 's60.sh')).replaceAll('\\', '/');
+  check('script file: with no cwd field a relative path starts at the hook\'s own directory', sh('bash "' + near + '"'), 'block', 'LongPause');
+
+  check('script file: a file run in the background passes', inDir(sh('bash ' + s60 + ' &')), 'pass', 'BackgroundJob');
+  check('script file: a Node file run in the background passes', inDir(sh('node ' + m60 + ' &')), 'pass', 'BackgroundJob');
+  check('script file: a file run 3 times in a loop adds up', inDir(sh('for i in 1 2 3; do bash ' + s20 + '; done')), 'block', 'PauseInLoop');
+  check('script file: a Node file run 3 times in a loop adds up', inDir(sh('for i in 1 2 3; do node ' + m20 + '; done')), 'block', 'PauseInLoop');
+
+  check('script file: a file of exactly scriptFileMaxBytes is read', inDir(sh('bash ' + put('edge.sh', 'sleep 60\n' + '#'.repeat(limit - 9)))), 'block', 'LongPause');
+  asToday('script file: a file one byte over scriptFileMaxBytes is read as before', inDir(sh('bash ' + put('over.sh', 'sleep 60\n' + '#'.repeat(limit - 8)))));
+  asToday('script file: a 200 KB file is read as before', inDir(sh('bash ' + put('big.sh', 'sleep 60\n'.repeat(25000)))));
+  asToday('script file: a missing file is read as before', inDir(sh('bash "' + fixed('missing.sh') + '"')));
+  asToday('script file: bash -n only checks the syntax', inDir(sh('bash -n ' + s60)));
+  asToday('script file: node --check only checks the syntax', inDir(sh('node --check ' + m60)));
+  asToday('script file: make -n only prints the recipe', inDir(sh('make -n -f ' + makefile + ' wait')));
+  asToday('script file: a .txt file is not a Node script', inDir(sh('node ' + put('s60.txt', timer(60000)))));
+  // The cap is checked on the open file and the read stops one byte past it, so a file that
+  // grows while it is read can never be read whole; the cap cases above run that same path.
+  mkdirSync(join(dir, 'd.sh'));
+  asToday('script file: a directory named like a script is read as before', inDir(sh('bash "' + fixed('d.sh') + '"')));
+
+  const inner = put('inner.sh', 'sleep 60\n');
+  asToday('script file: depth one, a file that runs another file does not lead on to it', inDir(sh('bash ' + put('outer.sh', 'bash ' + inner + '\n'))));
+  asToday('script file: depth one, a recipe that runs a file does not lead on to it', inDir(sh('make -f ' + put('outer.mk', 'run:\n\tbash ' + inner + '\n') + ' run')));
+
+  // The hook reads the text and never runs it: neither file creates its marker.
+  const marker = fixed('marker.txt');
+  check('script file: a file that would write a marker is only read', inDir(sh('bash ' + put('mark.sh', 'sleep 60\ntouch "' + marker + '"\n'))), 'block', 'LongPause');
+  check('script file: a Node file that would write a marker is only read', inDir(sh('node ' + put('mark.mjs', 'import { writeFileSync } from "node:fs";\nwriteFileSync("' + marker + '", "x");\n' + timer(60000)))), 'block', 'LongPause');
+  if (!existsSync(marker)) passed++; else fail('script file: the hook never runs the file', 'the marker file exists');
+
+  // Issue #86 q05: one call writes the file, the next call runs it. The hook sees the file only once it exists.
+  const gen = fixed('gen.sh');
+  check('script file: the call that writes the file passes', inDir(sh("echo 'sleep 60' > \"" + gen + '"')), 'pass');
+  asToday('script file: before that call the file is not there', inDir(sh('bash "' + gen + '"')));
+  writeFileSync(join(dir, 'gen.sh'), 'sleep 60\n');
+  check('script file: the next call that runs it is judged by its text', inDir(sh('bash "' + gen + '"')), 'block', 'LongPause');
 }
 
 // ---- the plain answer names the station
