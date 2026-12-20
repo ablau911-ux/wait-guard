@@ -259,6 +259,23 @@ check('LongPause: timeout /t 60', ps('timeout /t 60 > nul'), 'block', 'LongPause
 check('LongPause: ping -n 60', sh('ping -n 60 10.0.0.1 > nul'), 'block', 'LongPause');
 check('LongPause: inside a command substitution', sh('OUT="$(sleep 60; echo done)"'), 'block', 'LongPause');
 
+check('unused POSIX function', sh('f() { sleep 60; }; echo hi'), 'pass');
+check('unused Bash function', sh('function f { sleep 60; }; ls'), 'pass');
+check('three POSIX function calls total 45 s', sh('f() { sleep 15; }; f; f; f'), 'block');
+check('three loop rounds call a 15 s function', sh('f() { sleep 15; }; for i in 1 2 3; do f; done'), 'block');
+check('three Bash function calls total 45 s', sh('function f { sleep 15; }; f; f; f'), 'block');
+check('one function call lasts 60 s', sh('f() { sleep 60; }; f'), 'block');
+check('two direct pauses reach 30 s', sh('sleep 15; sleep 15'), 'block');
+check('two function calls total 10 s', sh('f() { sleep 5; }; f; f'), 'pass');
+check('function runs ordinary work', sh('f() { npm test; }; f'), 'pass');
+check('function in command substitution', sh('f() { sleep 60; }; result=$(f)'), 'block');
+check('function in backticks', sh('f() { sleep 60; }; x=`f`'), 'block');
+check('direct recursion', sh('f() { sleep 1; f; }; f'), 'block');
+check('mutual recursion', sh('f() { sleep 1; g; }; g() { f; }; f'), 'block');
+check('short function in substitution', sh('f() { sleep 5; }; x=$(f)'), 'pass');
+check('ordinary work in substitution', sh('f() { npm test; }; out=$(f)'), 'pass');
+check('direct pause in substitution', sh('result=$(sleep 60)'), 'block');
+
 check('ShortPause: sleep 2', sh('sleep 2'), 'pass', 'ShortPause');
 check('ShortPause: a counted loop, 3 times 1 s', sh('for i in 1 2 3; do sleep 1; done'), 'pass', 'ShortPause');
 check('ShortPause: pauses around real work, 10 s in all', sh('sleep 5; make test; sleep 5'), 'pass', 'ShortPause');

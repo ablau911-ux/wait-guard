@@ -417,6 +417,13 @@ function* commands(source, powershell, onComment) {
         continue;
       }
     }
+    // Keep an empty parameter list with its name until the opening brace.
+    if (!powershell && ch === '(' && /^\(\s*\)\s*\{/.test(source.slice(i))) {
+      finish();
+      words.push('()');
+      i = source.indexOf('{', i);
+      continue;
+    }
     if (ch === '(' && ((words[0]?.length <= longestHead &&
         (shell.loop.includes(words[0].toLowerCase()) || shell.pauses.includes(words[0].toLowerCase()))) ||
         (powershell && (words[0] === 'if' || word === 'if')) ||
@@ -457,7 +464,7 @@ function* commands(source, powershell, onComment) {
       const end = (ch === '&' || ch === '|') && next === ch ? ch + ch : ch;
       i += pipeBoth ? 2 : end.length;
       if (words.length || subs.length || docs.length || '{}()&'.includes(end)) {
-        const part = { words, quotes, subs, docs, end };
+        const part = { words, quotes, subs, docs, end, source, offset: i };
         if (pending.length) line.push(part);
         else yield part;
         words = [];
@@ -577,7 +584,7 @@ export class ShellReader {
     }
   }
 
-  scan(source, context, depth) {
+  scan(source, context, depth, enclosingFunctions, expanding = []) {
     if (!source) return;
     if (depth > config.maxDepth || source.length > this.remaining) return this.unread(source, context);
     if (depth) this.remaining -= source.length;
@@ -594,7 +601,27 @@ export class ShellReader {
     let pipe;
     let call = false;
     const onComment = text => { this.data ||= net.catch(text).length > 0; };
+    const functions = enclosingFunctions ?? new Map();
+    let definition;
     for (const part of commands(source, context.powershell, onComment)) {
+      // Use tokenized braces so quotes and comments cannot terminate a body.
+      if (definition) {
+        if (part.end === '{') definition.level++;
+        if (part.end === '}' && --definition.level === 0) {
+          functions.set(definition.name, part.source.slice(definition.start, part.offset - 1));
+          definition = undefined;
+        }
+        continue;
+      }
+      if (!context.powershell && part.end === '{' && !part.quotes.length) {
+        const keyword = part.words[0] === shell.functionKeyword;
+        const signature = keyword ? part.words.slice(1) : part.words;
+        if ((keyword && signature.length === 1 || signature.length === 2 && signature[1] === '()') &&
+            /^[a-zA-Z_]\w*$/.test(signature[0])) {
+          definition = { name: signature[0], start: part.offset, level: 1 };
+          continue;
+        }
+      }
       let { words, subs, docs, end } = part;
       const originalLength = words.length;
       let head = words[0]?.toLowerCase();
@@ -694,13 +721,22 @@ export class ShellReader {
       const frame = stack.at(-1);
       if (frame && !loop && words.length && !isIdle(words)) frame.empty = false;
       const background = end === '&' && context.ampersand;
-      for (const sub of subs) this.scan(sub, current, depth + 1);
+      for (const sub of subs) this.scan(sub, current, depth + 1, functions, expanding);
       for (const doc of docs) {
         if (doc.open && doc.body) {
-          for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1);
+          for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1, functions, expanding);
         }
       }
-      if (words.length) {
+      if (functions.has(words[0])) {
+        const body = functions.get(words[0]);
+        if (expanding.includes(words[0])) {
+          this.items.push({ ...current, type: 'pause', text: words[0], shell: true });
+        } else if (body.length > this.remaining || depth >= config.maxDepth) {
+          this.items.push({ ...current, type: 'unknown', text: words[0], shell: true });
+        } else {
+          this.scan(body, current, depth + 1, functions, [...expanding, words[0]]);
+        }
+      } else if (words.length) {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
           const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe, call);
