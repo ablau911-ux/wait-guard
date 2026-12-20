@@ -70,7 +70,7 @@
     "sleep", "Start-Sleep", "Thread.Sleep", "WaitForExit", "time.sleep", "usleep", "timeout", "choice", "waitfor", "ping", "ping6", "Test-Connection",
     "setTimeout", "setInterval", "Atomics.wait", "waitAsync", "waitForTimeout",
     "tail", "-Wait", "--follow", "--watch", "watch", "journalctl", "logs", "inotifywait", "wait",
-    "ConnectTimeout", "Task]::Delay"
+    "ConnectTimeout", "Task]::Delay", "nodemon"
   ],
   "busyBody": "\\{\\s*(?:/[*/]|#)|\\{\\s*(?:;\\s*)?\\}|\\)\\s*;|\\bdo\\s+(?:[:\\[;]|true\\b|false\\b|test\\b|done\\b)|\\b(?:Date|performance|hrtime|Get-Date)\\b|\\$SECONDS",
   "shapes": {
@@ -113,6 +113,8 @@
     "watchScript": "watch",
     "watchPattern": "^(?:--watch(?:=.*)?|watch:.+)$",
     "absolutePath": "^(?:[a-z]:|[\\\\/~$%])",
+    "watchServers": ["nodemon"],
+    "watchQueries": ["--help", "-h", "--version", "-v"],
     "followCommands": [
       { "tools": ["kubectl"], "flag": "wait" },
       { "tools": ["gh"], "prefix": ["run", "watch"] },

@@ -17,6 +17,13 @@ function hasPause(text) {
   return false;
 }
 
+// A file-watching server runs until it is stopped. A help or version call ends at once.
+function watchesFiles(name, args) {
+  const lower = args.map(arg => arg.toLowerCase());
+  const server = shell.waiterRunners.includes(name) ? lower.find(arg => !arg.startsWith('-')) : name;
+  return shell.watchServers.includes(server) && !lower.some(arg => shell.watchQueries.includes(arg));
+}
+
 // These end only when something outside the command ends them, so under a
 // deadline they hold the foreground for as long as the deadline. A reader at
 // the end of a pipe closes it, and that ends them too.
@@ -614,7 +621,8 @@ export class ShellReader {
       })) ms = 0;
       this.items.push({ ...fact, type: 'pause', ms });
     } else if (shell.waiters.includes(name) || (shell.waiterRunners.includes(name) &&
-        shell.waiters.includes(args.find(arg => !arg.startsWith('-'))))) {
+        shell.waiters.includes(args.find(arg => !arg.startsWith('-')))) ||
+        watchesFiles(name, args)) {
       this.items.push({ ...fact, type: 'unknown' });
     } else if (deadline < Infinity && runsForever(name, pipe)) {
       this.items.push({ ...fact, type: 'follow', name });

@@ -629,6 +629,20 @@ noNote('installing waiter package is ordinary work', sh('npm install wait-on'));
 noNote('mentioning waiter is data', sh('echo wait-on'));
 check('background waiter passes', sh('wait-port 127.0.0.1:3000', 'Bash', {run_in_background: true}), 'pass', 'BackgroundJob');
 
+// Issue #25: a file-watching server in the foreground never ends, like tail -f. It gets a note, not a block.
+// A help or version call ends at once, and a background run is the right way to start a server.
+for (const command of ['nodemon server.js', 'nodemon --exec "npm run dev"', 'npx nodemon app.js', 'npx --yes nodemon app.js', './node_modules/.bin/nodemon server.js']) {
+  check('UnknownBin: foreground ' + command, sh(command), 'note', 'UnknownBin');
+}
+for (const command of ['nodemon --help', 'nodemon -h', 'nodemon --version', 'nodemon -v', 'npx nodemon --version']) {
+  noNote('no note: ' + command + ' ends at once', sh(command));
+}
+check('BackgroundJob: nodemon with the background flag', sh('nodemon server.js', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+check('BackgroundJob: nodemon with a trailing ampersand', sh('nodemon server.js &'), 'pass', 'BackgroundJob');
+for (const command of ['jest --watch', 'tsc --watch']) check('UnknownBin: foreground ' + command + ' keeps its note', sh(command), 'note', 'UnknownBin');
+check('EndlessFollow: tail -f stays a block', sh('tail -f x'), 'block', 'EndlessFollow');
+for (const command of ['npm install nodemon', 'echo nodemon', 'cat nodemon.json', 'which nodemon']) noNote('no note: the word nodemon as data, ' + command, sh(command));
+
 // Issue #28: process waits use milliseconds; omitted/-1 means unbounded.
 check('PowerShell unbounded process wait', ps('$p.WaitForExit()'), 'block');
 check('PowerShell long process wait', ps('$worker.WaitForExit(60000)'), 'block');
