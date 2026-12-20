@@ -145,6 +145,13 @@ check('BackgroundJob: trailing ampersand', sh('sleep 60 &'), 'pass', 'Background
 check('BackgroundJob: subshell', sh('(sleep 120; touch /tmp/ready) &'), 'pass', 'BackgroundJob');
 check('BackgroundJob: bash c with redirect', sh("bash -c 'sleep 300; touch /tmp/ready' > /dev/null 2>&1 &"), 'pass', 'BackgroundJob');
 check('BackgroundJob: Start-Job', ps('Start-Job { Start-Sleep 120; "done" }'), 'pass', 'BackgroundJob');
+check('EndlessFollow: scoped reassignment invalidates job', ps('$a = Start-Job { npm test }; $local:a = Get-Job; Wait-Job $a'), 'block', 'EndlessFollow');
+check('EndlessFollow: nested job does not escape', ps('$outer = Start-Job { $a = Start-Job { npm test } }; Wait-Job $a'), 'block', 'EndlessFollow');
+check('Wait-Job joins local work', ps('$a = Start-Job { npm test }; Wait-Job $a | Receive-Job'), 'pass');
+check('Wait-Job joins two local jobs', ps('$a = Start-Job { npm run lint }; $b = Start-Job { npm test }; Wait-Job $a,$b | Receive-Job'), 'pass');
+check('LongPause: joined job sleeps', ps('$a = Start-Job { Start-Sleep 60 }; Wait-Job $a'), 'block', 'LongPause');
+check('EndlessFollow: previous job', ps('Wait-Job -Id 1'), 'block', 'EndlessFollow');
+check('EndlessFollow: unrelated job in list', ps('$a = Start-Job { npm test }; Wait-Job $a,$b'), 'block', 'EndlessFollow');
 
 check('MentionOnly: echo', sh("echo 'sleep 60'"), 'pass', 'MentionOnly');
 check('MentionOnly: commit message', sh('git commit -m "Block sleep 60 and tail -f calls"'), 'pass', 'MentionOnly');

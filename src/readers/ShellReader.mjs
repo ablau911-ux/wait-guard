@@ -556,6 +556,7 @@ export class ShellReader {
     if (depth) this.remaining -= source.length;
     const stack = [];
     const jobs = [];
+    const jobNames = new Set();
     const conditions = [];
     let current = context;
     let previous = '';
@@ -597,6 +598,17 @@ export class ShellReader {
           current = { ...condition.parent, branch: { group: condition.group } };
         }
       }
+      // Assigned job bodies are already scanned as work. Only join variables
+      // whose Start-Job block has closed in this command.
+      const assignment = context.powershell && head?.startsWith('$') &&
+        /^(\$\w+)\s*=\s*([^\s]*)/.exec(words.join(' ').toLowerCase());
+      if (assignment) jobNames.delete(assignment[1]);
+      // Scoped writes and compound assignments cannot preserve identity reliably.
+      if (context.powershell && /^\$/.test(head || '') && !assignment) jobNames.clear();
+      if (head === shell.waitJob && words.length > 1 && jobNames.size &&
+          words.slice(1).join(' ').toLowerCase().split(/\s*,\s*/).every(name => jobNames.has(name))) {
+        words = [];
+      }
       const job = head === shell.job;
       const pipeline = shell.pipelineLoop.includes(head) && end === '{';
       const loop = pipeline || shell.loop.includes(head) || (head === 'do' && end === '{');
@@ -616,7 +628,8 @@ export class ShellReader {
         const closer = group ? (end === '(' ? ')' : '}') : 'done';
         const alternative = end === '{' && (head === 'if' || head === 'else') ? condition : undefined;
         stack.push({ parent: alternative ? condition.parent : current, start, spin, closer, header,
-          doWhile: head === 'do', empty: true, alternative });
+          doWhile: head === 'do', empty: true, alternative,
+          jobName: end === '{' && assignment?.[2] === shell.job && assignment[1] });
         current = next;
         if (loop) {
           if (cmdDo >= 0) words = words.slice(cmdDo + 1);
@@ -661,6 +674,7 @@ export class ShellReader {
         if (frame.spin && frame.empty && frame.start === this.items.length) {
           this.items.push({ type: 'busy', text: frame.header, shell: true, ...current });
         }
+        if (frame.jobName && stack.length === 1) jobNames.add(frame.jobName);
         closed = frame.start;
         trailingWhile = frame.doWhile;
         current = stack.pop().parent;

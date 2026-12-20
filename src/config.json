@@ -115,6 +115,7 @@
     "deadline": "timeout",
     "noBreak": "/nobreak",
     "job": "start-job",
+    "waitJob": "wait-job",
     "cmd": "cmd",
     "commandFlags": { "cmd": "^//?c$", "powershell": "^-(?:c|command)$", "posix": "^-(?=[a-z]*c)[a-z]+$" },
     "sequence": "\\bseq\\s+([^)]*)",
