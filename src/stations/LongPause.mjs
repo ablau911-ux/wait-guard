@@ -46,7 +46,7 @@ export class LongPause {
   // only at the start of a call, and only for a pause the call can still allow.
   earlier(event, total) {
     if (event.hook !== 'PreToolUse' || !(total > 0 && total < config.waitMs)) return NOTHING_EARLIER;
-    return new PauseLog(event).earlier();
+    return new PauseLog(event).earlier(total);
   }
 
   check(item, total, earlier = NOTHING_EARLIER) {

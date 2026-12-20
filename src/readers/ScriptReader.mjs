@@ -1,6 +1,7 @@
 import { Belt } from '../Belt.mjs';
 import { config, HookEvent } from '../HookEvent.mjs';
 import { Net } from '../Net.mjs';
+import { LongPause } from '../stations/LongPause.mjs';
 import { NumberReader } from './NumberReader.mjs';
 import { ShellReader } from './ShellReader.mjs';
 
@@ -1587,14 +1588,18 @@ export class ScriptReader {
       if (!net.catch(command, true).length) continue;
       const reader = new ShellReader();
       const items = reader.read(command, place, tool ? name : undefined);
+      // The shell sees one run without the script's timeout.
+      const ms = Math.round(new LongPause().total(items.map(item => ({
+        ...item, count: item.count / place.count
+      }))));
+      const step = { ms, count: place.count };
       if (deadline < config.waitMs) reader.cap(0, deadline, place);
       const [start, last] = input;
       const template = w[start] === tick && last > start + 2;
       const from = this.offsets[start] + 1;
       const written = template && this.source.slice(from, Math.min(from + config.previewChars, this.offsets[last - 1]));
-      const step = { command, count: place.count };
       for (const item of items) {
-        if (item.type === 'pause' && !item.background && !item.limit) item.step = step;
+        if (Number.isFinite(ms) && ms > 0 && item.type === 'pause' && !item.background && !item.limit) item.step = step;
         if (template) item.text = written;
         this.items.push(item);
       }
