@@ -1,4 +1,5 @@
-import { config } from '../HookEvent.mjs';
+import { Belt } from '../Belt.mjs';
+import { config, HookEvent } from '../HookEvent.mjs';
 import { Net } from '../Net.mjs';
 import { NumberReader } from './NumberReader.mjs';
 import { ShellReader } from './ShellReader.mjs';
@@ -1465,16 +1466,67 @@ export class ScriptReader {
     return w[j - 1] === '.' || w[j - 1] === '?.' ? undefined : w[j];
   }
 
+  // Keep literal siblings of unknown fields. Assign undefined so a later
+  // dynamic value also overrides an earlier literal with the same key.
+  doorLiteral(a, b, depth = 0) {
+    const { words: w, pairs } = this;
+    const token = w[a];
+    if (depth > config.maxDepth || a >= b) return;
+    if (a + 1 === b) {
+      if (/^['"]/.test(token)) return this.value([a, b], this.constants);
+      if (token === 'true' || token === 'false') return token === 'true';
+      if (token === 'null') return null;
+      if (Number.isFinite(Number(token))) return Number(token);
+      return;
+    }
+    if (pairs[a] !== b - 1) return;
+    if (token === tick && b === a + 2) return this.value([a, b], this.constants);
+    const array = token === '[';
+    if (!array && token !== '{') return;
+    const result = array ? [] : Object.create(null);
+    for (const [start, end] of this.parts(a)) {
+      let key = w[start];
+      if (!array) {
+        if (w[start + 1] !== ':') return;
+        if (/^['"]/.test(key)) key = this.value([start, start + 1], this.constants);
+        else if (!identifier.test(key)) return;
+      }
+      const value = this.doorLiteral(array ? start : start + 2, end, depth + 1);
+      if (array && value === undefined) return;
+      if (array) result.push(value);
+      else result[key] = value;
+    }
+    return result;
+  }
+
   // `via` reads tools['Bash'](...): the tool name and the index of its paren.
   snippet(i, context, via) {
     const { words: w, pairs } = this;
     const tool = !!via || w[i] === js.tools;
     const name = via ? via.name : w[i + 2];
-    if (tool && ((!via && w[i + 1] !== '.') || !config.shellTools.includes(name))) return;
+    const door = tool && Object.hasOwn(config.doors, name);
+    if (tool && ((!via && w[i + 1] !== '.') || (!door && !config.shellTools.includes(name)))) return;
     const open = via ? via.open : tool ? i + 3 : i + 1;
     const end = pairs[open];
     if (!end || (!tool && w[open] !== '(' && w[open] !== tick)) return;
     if (!this.isAwaited(i, context)) return;
+    if (door) {
+      if (w[open] !== '(' || w[open + 1] !== '{') return;
+      const first = this.parts(open)[0];
+      if (!first) return;
+      const input = this.doorLiteral(...first);
+      if (!input) return;
+      const event = new HookEvent({ tool_name: name, tool_input: input });
+      if (event.kind === 'poll' || event.kind === 'other') return;
+      this.shellRead = true;
+      for (const item of new Belt().read(event)) {
+        item.count = (item.count ?? 1) * context.count;
+        item.loop ||= context.loop;
+        item.branch ??= context.branch;
+        this.items.push(item);
+      }
+      return;
+    }
     let arg, background = false, deadline = Infinity;
     if (tool) {
       for (const [a, b] of this.parts(open + 1)) {

@@ -30,6 +30,20 @@ const NOTHING = '(no pending events)';
 const SETTLED2 = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:06.000Z" eval="1017" ms="900" status="settled">\n<result>{ ok: true }</result>\n</event>';
 const LATE = '<event nonce="AbC" kind="repl-eval" at="2026-12-18T09:52:07.000Z" eval="1016" status="late">\n<log>late line</log>\n</event>';
 const cases = [
+  // #139 — literal MCP calls share the direct tool readers.
+  ['REPL ctx_execute computed timeout', R("await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: 'sleep 60', timeout: 120 * 1000});"), 'deny'],
+  ['REPL ctx_execute variable timeout', R("const ms = 5000; await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: 'sleep 60', timeout: ms});"), 'deny'],
+  ['REPL ctx_execute git computed timeout', R("await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: 'git status', timeout: 120 * 1000});"), 'allow'],
+  ['REPL ctx_execute unknown command', R("await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: cmd});"), 'allow'],
+  ['REPL ctx_execute 60s', R("await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: 'sleep 60'})"), 'deny'],
+  ['REPL shell 60s', R("await tools.mcp__synapse__shell({command: 'powershell', args: ['-Command', 'Start-Sleep 60']})"), 'deny'],
+  ['REPL browser_wait 60s', R("await tools.mcp__synapse__browser_wait({operation: 'for_condition', wait: {condition: 'selector', selector: {selector: '#x', timeout_ms: 60000}}})"), 'deny'],
+  ['REPL execute_shell_command 60s', R("await tools['mcp__serena__execute_shell_command']({command: 'sleep 60'})"), 'deny'],
+  ['Direct ctx_execute 60s', {...M('mcp__context-mode__ctx_execute', 't'), tool_input: {language: 'shell', code: 'sleep 60'}}, 'deny'],
+  ['Direct shell 60s', {...M('mcp__synapse__shell', 't'), tool_input: {command: 'powershell', args: ['-Command', 'Start-Sleep 60']}}, 'deny'],
+  ['Direct browser_wait 60s', {...M('mcp__synapse__browser_wait', 't'), tool_input: {operation: 'for_condition', wait: {condition: 'selector', selector: {selector: '#x', timeout_ms: 60000}}}}, 'deny'],
+  ['REPL ctx_execute git status', R("await tools['mcp__context-mode__ctx_execute']({language: 'shell', code: 'git status'})"), 'allow'],
+  ['REPL browser_wait 5s', R("await tools.mcp__synapse__browser_wait({operation: 'for_condition', wait: {condition: 'selector', selector: {selector: '#x', timeout_ms: 5000}}})"), 'allow'],
   ['REPL short sleep for a server start', R('await sleep(6000); log(2)'), 'allow'],
   ['REPL switch break inside block', R('switch (x) { case 1: { await sleep(20000); break; } case 2: { await sleep(20000); break; } }'), 'allow'],
   ['REPL switch break after block', R('switch (x) { case 1: { await sleep(20000); } break; case 2: { await sleep(20000); } break; }'), 'allow'],
