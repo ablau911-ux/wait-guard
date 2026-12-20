@@ -2,7 +2,8 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { config, ScriptLog } from './HookEvent.mjs';
 
 // [PAUSE, start, ms, optional [ms per run, count] pairs].
-// A zero duration records one consumed step by its rounded pause in ms.
+// A consumed row adds no time. Its start plus the stored rounded pause
+// gives the real end of the pause for the gap test.
 // The rows share the caller's day logs with the script rows; ScriptHistory
 // skips them because the second field is a time, not an id.
 // Pauses split over several calls add up while each call starts within
@@ -30,19 +31,20 @@ export class PauseLog {
       // Match across queue delays, even after the running sum has expired.
       if (!ms) {
         if (key && rows[k].steps === key) consumed++;
-        continue;
-      }
-      if (key && rows[k].steps) {
+      } else if (key && rows[k].steps) {
         for (const [id, count] of rows[k].steps) {
           if (id !== key) continue;
           if (count > consumed) return { ms: 0, calls: 0, used: key };
           consumed -= count;
         }
       }
-      if (start - (at + ms) > config.chainGapMs) chained = false;
+      const end = at + (ms || rows[k].steps);
+      if (start - end > config.chainGapMs) chained = false;
       if (!chained) continue;
-      chain.ms += ms;
-      chain.calls++;
+      if (ms) {
+        chain.ms += ms;
+        chain.calls++;
+      }
       start = at;
     }
     return chain;
