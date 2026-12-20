@@ -6,6 +6,7 @@ export class PollWithRunningScript {
     // A job this caller has no record of passes too: the guard cannot know it ended.
     if (item.job) return item.ended ? undefined : 'pass';
     const { lastStart, lastToolEnd, open, now, undelivered } = item;
+    // An end is never a delivery (issue #117): a Poll passes after one until a Poll reply is collected at or after it.
     const age = now - undelivered;
     if (age >= -config.pairMs && age <= config.undeliveredMs) return 'pass';
     if (Math.abs(now - lastStart) <= config.pairMs) return 'pass';

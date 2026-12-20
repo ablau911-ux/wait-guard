@@ -77,7 +77,7 @@ export class ScriptHistory {
     // The Poll that delivered a settle ends its script with no delivery window.
     for (const number of settled) state.open.delete(dispatched.get(number));
     // Compare event times, not append order: end hooks can finish out of order.
-    // A synchronous end writes its own collection, so only a torn write leaves an end undelivered.
+    // An end is never a delivery (issue #117): it stays undelivered until a collection at or after its time.
     if (lastCollect < lastSettled) state.undelivered = lastSettled;
     return state;
   }

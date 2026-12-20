@@ -145,8 +145,9 @@ export class ScriptLog {
         // An async REPL call returns a receipt at dispatch; its script still runs.
         rows.push([config.records.dispatch, id, event.now, number]);
       } else {
-        // A synchronous script returned its result in this same tool result: end and delivery.
-        rows.push([config.records['script-end'], id, event.now], [config.records['poll-end'], id, event.now]);
+        // An end is never a delivery (issue #117). This hook fires when the script settles; the model has not seen the
+        // result yet, and it reaches the model in a later Poll reply. Only that reply's COLLECT delivers it.
+        rows.push([config.records['script-end'], id, event.now]);
       }
     } else {
       rows.push([config.records[trackedTool ? 'tool-' + phase : 'script'], id, event.now]);

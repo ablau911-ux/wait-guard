@@ -16,6 +16,7 @@ const DOL = '$';
 const NL = '\n';
 const LIMIT_MS = 2000;
 const WAIT_MAX = 900_000;     // 15 min: scriptMaxMs, issue #34 (2026-12-20; was 2 h, from the spec)
+const UNDELIVERED_MS = 600_000; // undeliveredMs: how long an END with no later Poll reply (COLLECT) still lets a Poll pass (issue #117)
 const CLOCK_BACK = 7_200_000; // two hours: the clock step in the moved-back-clock case (it is not the Poll cap)
 const t00 = Date.now();
 let attacks = 0;
@@ -51,6 +52,8 @@ const repl = (code, extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 
 const pollEv = (session_id, extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Poll', session_id, tool_input: {}, ...extra });
 const replPost = (session_id, tool_use_id, extra = {}, event = 'PostToolUse') => ({ hook_event_name: event, tool_name: 'REPL', session_id, tool_use_id, tool_input: { code: 'log(1)' }, tool_response: { result: 'ok' }, ...extra });
 const replStart = (session_id, tool_use_id, extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'REPL', session_id, tool_use_id, tool_input: { code: 'log(1)' }, ...extra });
+// The Poll reply a real session sends after a script ended: its PostToolUse writes the COLLECT row that delivers the END (issue #117: an END alone is no delivery).
+const pollPost = (session_id, extra = {}) => ({ hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id, tool_use_id: 'toolu_poll', tool_input: {}, tool_response: { content: 'ok' }, ...extra });
 // A sequence on one private state dir. steps: [event, now, want]. Returns the first mismatch text or 'ok'.
 function sequence(steps, opts = {}) {
   const o = { dir: newDir(), ...opts };
@@ -173,7 +176,7 @@ for (const [label, v] of [...ODD.filter(([l]) => l !== 'a nested object'), ['mis
 for (const [label, v] of [...ODD, ['a 5000 character string', 'p'.repeat(5000)], ['a Hebrew path with spaces', 'C:\\Users\\משתמש\\שולחן עבודה\\a b.jsonl'], ['a forward slash path', 'C:/Users/me/.claude/projects/x/y.jsonl']]) {
   for (const field of ['agent_id', 'transcript_path']) {
     const caller = { session_id: S('id'), [field]: v };
-    expect('REPL start then Poll, ' + field + ' is ' + label, 'state_poison', 'low', sequence([[replStart(caller.session_id, 'a', caller), T0, 'allow'], [pollEv(caller.session_id, caller), T0 + 20000, 'allow'], [replPost(caller.session_id, 'a', caller), T0 + 21000, 'allow'], [pollEv(caller.session_id, caller), T0 + 40000, 'deny']]), 'ok', 'The caller key is session, agent and transcript; whatever value they hold, the same caller must pair its own start, end and Poll');
+    expect('REPL start then Poll, ' + field + ' is ' + label, 'state_poison', 'low', sequence([[replStart(caller.session_id, 'a', caller), T0, 'allow'], [pollEv(caller.session_id, caller), T0 + 20000, 'allow'], [replPost(caller.session_id, 'a', caller), T0 + 21000, 'allow'], [pollPost(caller.session_id, caller), T0 + 21500, 'allow'], [pollEv(caller.session_id, caller), T0 + 40000, 'deny']]), 'ok', 'The caller key is session, agent and transcript; whatever value they hold, the same caller must pair its own start, end and Poll');
   }
 }
 { const deep = '['.repeat(30000) + ']'.repeat(30000);
@@ -238,13 +241,13 @@ if (freeDrive) {
   expect('temp folder on a missing drive, Bash sleep', 'silent_lie', 'high', run(bash('sleep 60'), e), 'deny', 'Shell judgement needs no state');
 } else info('no free drive letter between Q and Y, missing drive attacks skipped');
 { const priv = newDir(); const s = S('tmpenv'); const e = { env: { TEMP: priv, TMP: priv, WAIT_GUARD_STATE_DIR: undefined } };
-  expect('default state folder under the temp folder pairs start, Poll, end', 'state_poison', 'high', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow'], [replPost(s, 'a'), T0 + 21000, 'allow'], [pollEv(s), T0 + 40000, 'deny']], e), 'ok', 'Without WAIT_GUARD_STATE_DIR the hook must still keep state (in the temp folder)');
+  expect('default state folder under the temp folder pairs start, Poll, end', 'state_poison', 'high', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow'], [replPost(s, 'a'), T0 + 21000, 'allow'], [pollPost(s), T0 + 21500, 'allow'], [pollEv(s), T0 + 40000, 'deny']], e), 'ok', 'Without WAIT_GUARD_STATE_DIR the hook must still keep state (in the temp folder)');
   const f = join(newDir(), 'temp is a file'); writeFileSync(f, 'x');
   expect('temp path is a file, REPL log', 'crash', 'medium', run(repl('log(1)'), { env: { TEMP: f, TMP: f, WAIT_GUARD_STATE_DIR: undefined } }), 'allow', 'Broken storage fails open');
   expect('temp path is a file, Poll', 'silent_lie', 'medium', run(pollEv(S('p')), { env: { TEMP: f, TMP: f, WAIT_GUARD_STATE_DIR: undefined } }), 'deny', 'No readable state: denied');
 }
 { const s = S('heb'); const dir = join(newDir(), 'תיקיית בדיקה עם רווחים', 'state dir');
-  expect('state folder with Hebrew letters and spaces', 'state_poison', 'medium', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow'], [replPost(s, 'a'), T0 + 21000, 'allow'], [pollEv(s), T0 + 40000, 'deny']], { dir }), 'ok', 'Windows paths with spaces and Hebrew must work');
+  expect('state folder with Hebrew letters and spaces', 'state_poison', 'medium', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow'], [replPost(s, 'a'), T0 + 21000, 'allow'], [pollPost(s), T0 + 21500, 'allow'], [pollEv(s), T0 + 40000, 'deny']], { dir }), 'ok', 'Windows paths with spaces and Hebrew must work');
   const base = newDir(); const odd = base + '\\.\\sub\\..\\state\\';
   expect('state folder written with dot segments and a trailing slash', 'state_poison', 'low', sequence([[replStart(s, 'a'), T0, 'allow'], [pollEv(s), T0 + 20000, 'allow']], { dir: odd }), 'ok', 'Path forms are the file system job'); }
 { const dir = newDir(); const c = { session_id: S('dirlog') }; mkdirSync(join(dir, callerKey(c) + '.' + new Date(T0).toISOString().slice(0, 10) + '.log'));
@@ -263,11 +266,12 @@ if (freeDrive) {
   const after = readFileSync(f, 'utf8');
   expect('old state bytes are never rewritten', 'state_poison', 'high', after.startsWith(before) && after.length > before.length ? 'only appended' : 'changed', 'only appended', 'Never delete or rewrite files: the old bytes stay, new records follow');
   expect('one caller keeps one state file', 'state_poison', 'medium', readdirSync(dir).length, 1, 'One key per caller; no stray temp or backup files'); }
-{ const dir = newDir(); const quiet = [bash('sleep 60'), bash('ls'), ps('Start-Sleep 60'), serena('ls'), pollEv(S('x')), repl('await sleep(60000)'), { ...bash('ls'), hook_event_name: 'Stop' }, { ...bash('ls'), hook_event_name: 'PostToolUse' }, { hook_event_name: 'PostToolUse', tool_name: 'Poll', session_id: S('x'), tool_input: {} }];
+// The Serena shell call (TOOL_START row) and the Poll PostToolUse (COLLECT row) write state by design (the COLLECT is how a Poll reply delivers a script END, issue #117), so they are not in this list.
+{ const dir = newDir(); const quiet = [bash('sleep 60'), bash('ls'), ps('Start-Sleep 60'), pollEv(S('x')), repl('await sleep(60000)'), { ...bash('ls'), hook_event_name: 'Stop' }, { ...bash('ls'), hook_event_name: 'PostToolUse' }];
   for (const e of quiet) call(e, { dir });
-  expect('events that are not a REPL start or end write no state, except a PAUSE row for a call with an allowed pause', 'resource', 'low', readdirSync(dir).join(), '', 'Only REPL Pre and Post events and a call with an allowed pause touch the state folder; no call in this list has one');
+  expect('shell calls with no pause, denied waits, a Poll before it runs and unrelated events write no state, except a PAUSE row for a call with an allowed pause', 'resource', 'low', readdirSync(dir).join(), '', 'Only REPL Pre and Post events, tracked MCP calls (TOOL_START), Poll replies (COLLECT) and a call with an allowed pause touch the state folder; no call in this list is one of them');
 }
-// Own state folder, so these two checks test only their own claim. The Serena shell and the Poll PostToolUse of the case above write rows of their own (TOOL_START, COLLECT); they are left out here.
+// Own state folder, so these two checks test only their own claim. The Serena shell and the Poll PostToolUse write rows of their own by design (TOOL_START, COLLECT); they are left out of the list above and of the list below.
 { const dir = newDir(); const pauser = S('pz'); const snap = () => readdirSync(dir).map(n => n + NL + readFileSync(join(dir, n), 'utf8')).join('|');
   call(bash('sleep 5', { session_id: pauser }), { dir, now: T0 });
   const kinds = readdirSync(dir).length === 1 ? readFileSync(logFile(dir), 'utf8').split(NL).filter(Boolean).map(l => JSON.parse(l)[0]).join() : 'files: ' + readdirSync(dir).join();
@@ -276,7 +280,7 @@ if (freeDrive) {
   const silent = [bash('sleep 60'), bash('ls'), ps('Start-Sleep 60'), pollEv(S('x')), repl('await sleep(60000)'), { ...bash('ls'), hook_event_name: 'Stop' }, { ...bash('ls'), hook_event_name: 'PostToolUse' }, bash('ls', { session_id: pauser })];
   for (const e of silent) call(e, { dir, now: T0 + 1000 });
   expect('calls without a pause write nothing after a PAUSE row', 'resource', 'low', snap() === filed ? 'unchanged' : 'changed', 'unchanged', 'Only a call with an allowed pause writes'); }
-{ const c = S('plant'); const plant = (dir, rows) => writeFileSync(join(dir, callerKey({ session_id: c }) + '.log'), rows.join(NL) + NL);
+{ const c = S('plant'); const plant = (dir, rows) => writeFileSync(join(dir, callerKey({ session_id: c }) + '.' + new Date(T0).toISOString().slice(0, 10) + '.log'), rows.join(NL) + NL);
   const sleep25 = () => bash('sleep 25', { session_id: c }); const whole = JSON.stringify(['PAUSE', T0, 20000]);
   { const dir = newDir(); plant(dir, [whole]);
     expect('a whole PAUSE row of the same caller is added to a new pause', 'state_poison', 'medium', run(sleep25(), { dir, now: T0 }), 'deny', 'A pause of 20 s filed an instant ago and a pause of 25 s reach 30 s'); }
@@ -297,7 +301,8 @@ if (freeDrive) {
   expect('an agent id and no agent id are separate callers', 'state_poison', 'medium', sequence([[replStart(s, 'a', { agent_id: 'ag1' }), T0, 'allow'], [pollEv(s), T0 + 20000, 'deny']]), 'ok', 'agent_id is part of the caller'); }
 { const s = S('edge');
   expect('Poll exactly 3000 ms after the last start', 'state_poison', 'medium', sequence([[replStart(s, 'a'), T0, 'allow'], [replPost(s, 'a'), T0 + 10, 'allow'], [pollEv(s), T0 + 3000, 'allow']]), 'ok', 'Within 3 s of the last start is allowed');
-  expect('Poll 3001 ms after the last start with no script', 'state_poison', 'medium', sequence([[replStart(s + 'b', 'a'), T0, 'allow'], [replPost(s + 'b', 'a'), T0 + 10, 'allow'], [pollEv(s + 'b'), T0 + 3001, 'deny']]), 'ok', 'Past 3 s with no script running the Poll is a wait');
+  expect('Poll 3001 ms after the last start with no script and the end already collected', 'state_poison', 'medium', sequence([[replStart(s + 'b', 'a'), T0, 'allow'], [replPost(s + 'b', 'a'), T0 + 10, 'allow'], [pollPost(s + 'b'), T0 + 20, 'allow'], [pollEv(s + 'b'), T0 + 3001, 'deny']]), 'ok', 'Past 3 s with no script running and nothing left to deliver the Poll is a wait');
+  expect('issue 117 Poll 3001 ms after the last start, the end not collected yet', 'state_poison', 'medium', sequence([[replStart(s + 'e', 'a'), T0, 'allow'], [replPost(s + 'e', 'a'), T0 + 10, 'allow'], [pollEv(s + 'e'), T0 + 3001, 'allow']]), 'ok', 'An END is no delivery: the Poll is allowed until a Poll reply is recorded at or after the END');
   expect('unended script, Poll exactly 15 minutes later', 'state_poison', 'low', sequence([[replStart(s + 'c', 'a'), T0, 'allow'], [pollEv(s + 'c'), T0 + WAIT_MAX, 'allow']]), 'ok', 'A start with no end counts for 15 minutes (issue #34, was 2 hours)');
   expect('unended script, Poll 15 minutes and 1 ms later', 'state_poison', 'medium', sequence([[replStart(s + 'd', 'a'), T0, 'allow'], [pollEv(s + 'd'), T0 + WAIT_MAX + 1, 'deny']]), 'ok', 'A start with no end is forgotten after 15 minutes (issue #34, was 2 hours)'); }
 expect('Poll after the clock is moved back two hours', 'state_poison', 'low', (() => { const s = S('clock');
@@ -312,14 +317,14 @@ expect('Poll after the clock is moved back two hours', 'state_poison', 'low', ((
     const A = (() => { run(replStart(s, 'a'), { dir, now: T0 }); appendFileSync(logFile(dir), '\n' + junk); return run(pollEv(s), { dir, now: T0 + 20000 }); })();
     expect('junk after a running start: ' + label, 'state_poison', 'medium', A, 'allow', 'A corrupt record must not hide a valid start');
     const s2 = S('junk'); const dir2 = newDir();
-    const B = (() => { run(replStart(s2, 'a'), { dir: dir2, now: T0 }); run(replPost(s2, 'a'), { dir: dir2, now: T0 + 10 }); appendFileSync(logFile(dir2), '\n' + junk); return run(pollEv(s2), { dir: dir2, now: T0 + 20000 }); })();
+    const B = (() => { run(replStart(s2, 'a'), { dir: dir2, now: T0 }); run(replPost(s2, 'a'), { dir: dir2, now: T0 + 10 }); run(pollPost(s2), { dir: dir2, now: T0 + 20 }); appendFileSync(logFile(dir2), '\n' + junk); return run(pollEv(s2), { dir: dir2, now: T0 + 20000 }); })();
     expect('junk after an ended script: ' + label, 'state_poison', 'medium', B, 'deny', 'A corrupt record must not count as a running script');
   } }
 { const s = S('torn'); const dir = newDir(); run(replStart(s, 'a'), { dir, now: T0 }); run(replPost(s, 'a'), { dir, now: T0 + 10 });
   appendFileSync(logFile(dir), '\n["END","zz",18000');   // a writer that died in the middle of a record, no newline at the end
   run(replStart(s, 'b'), { dir, now: T0 + 100 });
   expect('a torn last line does not swallow the next start', 'state_poison', 'high', run(pollEv(s), { dir, now: T0 + 20000 }), 'allow', 'The next record starts on its own line, so start b is read although script a already ended'); }
-{ const s = S('big'); const dir = newDir(); run(replStart(s, 'a'), { dir, now: T0 }); run(replPost(s, 'a'), { dir, now: T0 + 10 }); const f = logFile(dir);
+{ const s = S('big'); const dir = newDir(); run(replStart(s, 'a'), { dir, now: T0 }); run(replPost(s, 'a'), { dir, now: T0 + 10 }); run(pollPost(s), { dir, now: T0 + 20 }); const f = logFile(dir);
   const chunk = ('\n' + JSON.stringify(['START', 'toolu_01ABCDEFGHIJKLMNOPQR', T0]) + '\n' + JSON.stringify(['END', 'toolu_01ABCDEFGHIJKLMNOPQR', T0 + 5])).repeat(5000);
   let written = 0; while (written < 12 * 1024 * 1024) { appendFileSync(f, chunk); written += chunk.length; }
   const r = call(pollEv(s), { dir, now: T0 + 100000 });
@@ -328,7 +333,7 @@ expect('Poll after the clock is moved back two hours', 'state_poison', 'low', ((
 await (async () => { const s = S('par'); const dir = newDir(); const ids = Array.from({ length: 40 }, (_, i) => 'c' + i);
   await callMany(ids.map(id => replStart(s, id)), { dir, now: T0 });
   await callMany(ids.slice(0, 39).map(id => replPost(s, id)), { dir, now: T0 + 1000 });
-  const a = run(pollEv(s), { dir, now: T0 + 20000 }); run(replPost(s, 'c39'), { dir, now: T0 + 21000 }); const b = run(pollEv(s), { dir, now: T0 + 40000 });
+  const a = run(pollEv(s), { dir, now: T0 + 20000 }); run(replPost(s, 'c39'), { dir, now: T0 + 21000 }); run(pollPost(s), { dir, now: T0 + 21500 }); const b = run(pollEv(s), { dir, now: T0 + 40000 });
   expect('forty scripts start together and thirty nine end together', 'state_poison', 'medium', a + ',' + b, 'allow,deny', 'No start or end may be lost when many hooks append at the same instant'); })();
 
 // =====================================================================================================================
@@ -633,14 +638,16 @@ for (const [label, gen2, WRAP, make] of [['shell', genShell, SH_WRAP, bash], ['s
 
 // =====================================================================================================================
 // J. model based state sequences: random starts, denied starts, ends, failures, Polls for a main caller and an agent caller,
-//    checked against the spec rule (a Poll is allowed while a start has no end and is younger than 15 min (scriptMaxMs, issue #34; was 2 h), or within 3 s of the last start).
+//    checked against the spec rule (a Poll is allowed while a start has no end and is younger than 15 min (scriptMaxMs, issue #34; was 2 h), or within 3 s of the last start,
+//    or while an end has no Poll reply (COLLECT) at or after it, for at most 10 min (issue #117: an END alone is no delivery)).
 // =====================================================================================================================
 // TIMES: the three big steps keep their old place against the cap: two steps of the first already pass it, the second is just under it, the third just over it (issue #34: were 3600017, 7000019, 7300031 against 2 h).
 { const TIMES = [13, 111, 777, 1433, 2501, 4001, 61003, 450017, 875019, 912531]; const IDS = ['a', 'b', 'c', 'd'];
   const wrong = []; let polls = 0, allows = 0, skipped = 0;
   for (let round = 0; round < 4; round++) {
     const dir = newDir(); const N = 24, K = 12; let now = T0;
-    const model = Array.from({ length: N }, () => ({ main: { open: new Map(), last: -Infinity }, ag: { open: new Map(), last: -Infinity } }));
+    const fresh = () => ({ open: new Map(), last: -Infinity, end: -Infinity, col: -Infinity }); // end: newest END of an open start, col: newest Poll reply
+    const model = Array.from({ length: N }, () => ({ main: fresh(), ag: fresh() }));
     for (let k = 0; k < K; k++) {
       now += pick(TIMES); const evs = [], after = [];
       for (let s = 0; s < N; s++) {
@@ -648,9 +655,11 @@ for (const [label, gen2, WRAP, make] of [['shell', genShell, SH_WRAP, bash], ['s
         const r = R(), id = pick(IDS);
         if (r < 0.30) { evs.push(replStart(base.session_id, id, base)); after.push(() => { m.open.set(id, now); m.last = now; }); }
         else if (r < 0.38) { evs.push(repl('await sleep(60000)', { ...base, tool_use_id: id })); after.push(() => {}); }
-        else if (r < 0.62) { const known = [...m.open.keys()]; const eid = known.length && R() < 0.85 ? pick(known) : pick([...IDS, 'zz']); evs.push(replPost(base.session_id, eid, base, R() < 0.3 ? 'PostToolUseFailure' : 'PostToolUse')); after.push(() => { m.open.delete(eid); }); }
+        else if (r < 0.62) { const known = [...m.open.keys()]; const eid = known.length && R() < 0.85 ? pick(known) : pick([...IDS, 'zz']); evs.push(replPost(base.session_id, eid, base, R() < 0.3 ? 'PostToolUseFailure' : 'PostToolUse')); after.push(() => { if (m.open.has(eid)) m.end = now; m.open.delete(eid); }); }
+        else if (r < 0.72) { evs.push(pollPost(base.session_id, base)); after.push(() => { m.col = now; }); }
         else { evs.push(pollEv(base.session_id, base)); const le = now - m.last <= 3000, lt = now - m.last < 3000, oe = [...m.open.values()].some(at => now - at <= WAIT_MAX), ot = [...m.open.values()].some(at => now - at < WAIT_MAX);
-          const a1 = le || oe, a2 = lt || ot; after.push(a1 === a2 ? { want: a1 ? 'allow' : 'deny', s, k, round, which } : { skip: true }); }
+          const un = m.col < m.end, ue1 = un && now - m.end <= UNDELIVERED_MS, ue2 = un && now - m.end < UNDELIVERED_MS; // issue #117: an END is undelivered until a Poll reply at or after it
+          const a1 = le || oe || ue1, a2 = lt || ot || ue2; after.push(a1 === a2 ? { want: a1 ? 'allow' : 'deny', s, k, round, which } : { skip: true }); }
       }
       const res = await callMany(evs, { dir, now });
       res.forEach((r, i) => { const a = after[i]; if (typeof a === 'function') { a(); return; } if (a.skip) { skipped++; return; } polls++; const v = verdict(r, 4000); if (v === 'allow') allows++; if (v !== a.want) wrong.push('round ' + a.round + ' step ' + a.k + ' ' + a.which + ' caller ' + a.s + ' got ' + v + ' want ' + a.want); });

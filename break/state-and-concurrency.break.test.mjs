@@ -24,6 +24,8 @@ const vt = r => v(r) + (r.ms >= 2000 ? ' slow' + r.ms + 'ms' : '');
 const S = (ident, id, code = 'log(1)') => pre('REPL', { code }, { ...ident, tool_use_id: id });
 const E = (ident, id, ev = 'PostToolUse') => post('REPL', { ...ident, tool_use_id: id }, ev);
 const P = ident => pre('Poll', {}, { ...ident });
+// The Poll reply that came back after a script ended: its PostToolUse hook writes the COLLECT row that delivers the END (issue 117: an END alone is no delivery).
+const C = (ident, id = 'c') => post('Poll', { ...ident, tool_use_id: id });
 const at = (ms, dir = D) => ({ now: T0 + ms, dir });
 const poll = (ident, ms, dir = D) => v(call(P(ident), at(ms, dir)));
 const files = d => readdirSync(d);
@@ -43,10 +45,12 @@ const snap = d => Object.fromEntries(files(d).map(f => [f, statSync(join(d, f)).
 { const w = who(); const d = seeded(w, rec('START', 'a', T0) + '\r\n');
   expect('A05 CRLF log with an open START', 'silent_lie', 'medium', poll(w, 10000, d), 'allow', 'a log with Windows line ends still shows the running script'); }
 { const w = who(); const d = seeded(w, rec('START', 'a', T0) + '\r\n' + rec('END', 'a', T0 + 1) + '\r\n');
-  expect('A06 CRLF log with START and END', 'silent_lie', 'medium', poll(w, 10000, d), 'deny', 'END is honoured with Windows line ends'); }
+  expect('A06a issue 117 CRLF log with START and END and no COLLECT', 'silent_lie', 'medium', poll(w, 10000, d), 'allow', 'an END alone is no delivery, also with Windows line ends'); }
+{ const w = who(); const d = seeded(w, rec('START', 'a', T0) + '\r\n' + rec('END', 'a', T0 + 1) + '\r\n' + rec('COLLECT', 'c', T0 + 2) + '\r\n');
+  expect('A06 CRLF log with START, END and the COLLECT that delivered it (issue 117)', 'silent_lie', 'medium', poll(w, 10000, d), 'deny', 'END and COLLECT are honoured with Windows line ends'); }
 { const big = 'x'.repeat(900000); const w = who(); const d = seeded(w, rec('START', big, T0) + '\n'); const r = call(P(w), at(10000, d));
   expect('A07 900 KB id, open START', 'hang', 'medium', vt(r), 'allow', 'a huge id is read in time and still counts as a running script');
-  call(E(w, big), at(11000, d));
+  call(E(w, big), at(11000, d)); call(C(w), at(12000, d));
   expect('A08 900 KB id closed by its END', 'state_poison', 'medium', vt(call(P(w), at(20000, d))), 'deny', 'END with the same huge id closes it'); }
 { const garbage = {
     'time as text': rec('START', 'a', String(T0)), 'time null': '["START","a",null]', 'time NaN text': '["START","a",NaN]',
@@ -59,12 +63,12 @@ const snap = d => Object.fromEntries(files(d).map(f => [f, statSync(join(d, f)).
   expect('A10 one valid START among 15000 garbage lines', 'silent_lie', 'medium', vt(call(P(w), at(10000, d))), 'allow', 'the valid record is found between damaged lines'); }
 { const w = who(); const d = seeded(w, '  ["START" , "a" , ' + T0 + ' ]  \n');
   expect('A11 START with padding spaces', 'silent_lie', 'low', poll(w, 10000, d), 'allow', 'whitespace around valid JSON is valid JSON'); }
-{ const w = who(); const d = seeded(w, rec('START', 'a', T0) + '\njunk\n' + rec('END', 'a', T0 + 1) + '\njunk\n');
-  expect('A12 garbage between START and END does not undo the END', 'state_poison', 'medium', poll(w, 10000, d), 'deny', 'END is honoured when damaged lines sit around it'); }
+{ const w = who(); const d = seeded(w, rec('START', 'a', T0) + '\njunk\n' + rec('END', 'a', T0 + 1) + '\njunk\n' + rec('COLLECT', 'c', T0 + 2) + '\n');
+  expect('A12 garbage between START and END does not undo the END (issue 117: its COLLECT follows)', 'state_poison', 'medium', poll(w, 10000, d), 'deny', 'END is honoured when damaged lines sit around it'); }
 { const w = who(); const parts = []; for (let i = 0; i < 100000; i++) { parts.push(rec('START', 'id' + i, T0 + i)); parts.push(rec('END', 'id' + i, T0 + i + 1)); if (i % 10 === 0) parts.push('junk'); }
   parts.push(rec('START', 'last', T0 + 100000)); const d = seeded(w, parts.join('\n') + '\n');
   expect('A13a 200,000-line log with one open START: answer and speed', 'resource', 'medium', vt(call(P(w), at(200000, d))), 'allow', 'spec: an answer within 2 s; the open script is found');
-  call(E(w, 'last'), at(210000, d));
+  call(E(w, 'last'), at(210000, d)); call(C(w), at(215000, d));
   expect('A13b same 200,000-line log after the last END', 'resource', 'medium', vt(call(P(w), at(220000, d))), 'deny', 'nothing runs any more, answered within 2 s'); }
 let bytes14 = 0, ms14 = 0;
 { const w = who(); const parts = []; for (let i = 0; i < 500000; i++) { parts.push(rec('START', 'id' + i, T0 + i)); parts.push(rec('END', 'id' + i, T0 + i + 1)); }
@@ -144,6 +148,9 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
 
 // ===================== D. time
 { const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(100));
+  expect('D01a issue 117 ended script nobody collected, Poll 2,999 ms after its start', 'silent_lie', 'medium', poll(w, 2999), 'allow', 'inside the 3 s same-reply window');
+  expect('D02a issue 117 ended script nobody collected, Poll 3,001 ms after its start', 'silent_lie', 'high', poll(w, 3001), 'allow', 'an END is no delivery: the Poll that collects it is allowed until a Poll reply is recorded at or after the END'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(100)); call(C(w), at(150)); // the END is collected, so only the 3 s start window is left
   expect('D01 ended script, Poll 2,999 ms after its start', 'silent_lie', 'medium', poll(w, 2999), 'allow', 'inside the 3 s same-reply window');
   expect('D02 ended script, Poll 3,001 ms after its start', 'silent_lie', 'high', poll(w, 3001), 'deny', 'outside the 3 s window');
   question('D03 ended script, Poll exactly 3,000 ms after its start', poll(w, 3000), '"within 3 s" is read as inclusive by the hook (<=). My view: fine; say inclusive in the spec.'); }
@@ -160,6 +167,8 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
 { const w = who(); const far = 3.15e11; call(S(w, 'a'), at(far)); call(E(w, 'a'), at(far + 100));
   expect('D10 a START written while the clock was 10 years ahead, ended, clock fixed: Poll', 'state_poison', 'low', poll(w, 60000), 'deny', 'a wrong clock once must not keep Polls open for years after the script ended (same root cause as D07: no lower bound on now - lastStart)'); }
 { const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(CAP + 5000)); call(E(w, 'b'), at(CAP + 5100));
+  expect('D11a issue 117 old open START plus a newer ended one nobody collected', 'silent_lie', 'medium', poll(w, CAP + 13000), 'allow', 'the old start is forgotten, the END of the new one is not delivered yet'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(CAP + 5000)); call(E(w, 'b'), at(CAP + 5100)); call(C(w), at(CAP + 5200));
   expect('D11 old open START (15 min 5 s ago) plus a newer ended one 8 s ago', 'silent_lie', 'medium', poll(w, CAP + 13000), 'deny', 'the old start is forgotten, the new one ended and is out of the 3 s window'); }
 { const w = who(); const d = newDir(); const a = call(S(w, 'a'), { now: 'abc', dir: d }); const b = call(P(w), { now: 'abc', dir: d });
   const w2 = who(); call(S(w2, 'a'), at(0, d)); const c = call(P(w2), { now: 'abc', dir: d });
@@ -170,13 +179,13 @@ const aFile = join(newDir(), 'iamafile'); writeFileSync(aFile, 'x');
 // ===================== E. order and ids
 { const w = who(); call(E(w, 'x'), at(0)); call(S(w, 'x'), at(100));
   question('E01 END arrives before its START (same id)', poll(w, 10000), 'The START opens a script that is treated as running for up to 15 min. Cannot happen with real hooks (START is written before the tool runs). My view: ignore; do not add code for it.'); }
-{ const w = who(); call(S(w, 'x'), at(0)); call(S(w, 'x'), at(10)); call(E(w, 'x'), at(20));
+{ const w = who(); call(S(w, 'x'), at(0)); call(S(w, 'x'), at(10)); call(E(w, 'x'), at(20)); call(C(w), at(30));
   expect('E02 two STARTs with one id, one END', 'silent_lie', 'low', poll(w, 10000), 'deny', 'one id is one script, one END closes it (also covers a hook registered twice)'); }
 { const w = who(); call(S(w, 'x'), at(0)); call(E(w, 'x'), at(10)); call(S(w, 'x'), at(20));
   expect('E03 START, END, START again with the same id', 'silent_lie', 'low', poll(w, 10000), 'allow', 'the second START is a running script'); }
 { const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(10)); call(E(w, 'a'), at(20)); call(S(w, 'b'), at(30));
   expect('E04 END twice, then a new START', 'silent_lie', 'low', poll(w, 10000), 'allow', 'a repeated END must not eat a later START'); }
-for (const [la, a, lb, b] of [['missing', undefined, 'null', null], ['null', null, 'empty', ''], ['empty', '', 'missing', undefined]]) { const w = who(); call(S(w, a), at(0)); call(E(w, b), at(10));
+for (const [la, a, lb, b] of [['missing', undefined, 'null', null], ['null', null, 'empty', ''], ['empty', '', 'missing', undefined]]) { const w = who(); call(S(w, a), at(0)); call(E(w, b), at(10)); call(C(w), at(20));
   expect('E05 START id ' + la + ' and END id ' + lb + ' pair up', 'silent_lie', 'low', poll(w, 10000), 'deny', 'missing, null and empty ids all mean "no id" and pair'); }
 { const w = who(); call(S(w, 'x'), at(0)); call(E(w, undefined), at(10));
   expect('E06 START with an id, END without one', 'silent_lie', 'low', poll(w, 10000), 'allow', 'an END for another id does not close the script'); }
@@ -184,10 +193,10 @@ for (const [la, a, lb, b] of [['missing', undefined, 'null', null], ['null', nul
   expect('E07 REPL with a numeric tool_use_id, then Poll 10 s later', 'silent_lie', 'low', poll(w, 10000), 'allow', 'the REPL was allowed and is running; the hook writes the START but never reads it back (id must be a string). Exotic: real ids are toolu_ strings'); }
 { const w = who(); call(S(w, { a: 1 }), at(0));
   expect('E08 REPL with an object tool_use_id, then Poll 10 s later', 'silent_lie', 'low', poll(w, 10000), 'allow', 'same as E07 for an object id'); }
-for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator'], ['lone surrogate', 'lone\ud800surrogate'], ['quote and backslash', 'quote"and\\slash'], ['empty', '']]) { const w = who(); call(S(w, id), at(0)); const open = poll(w, 10000); call(E(w, id), at(10)); const closed = poll(w, 20000);
+for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator'], ['lone surrogate', 'lone\ud800surrogate'], ['quote and backslash', 'quote"and\\slash'], ['empty', '']]) { const w = who(); call(S(w, id), at(0)); const open = poll(w, 10000); call(E(w, id), at(10)); call(C(w), at(15)); const closed = poll(w, 20000);
   expect('E09 unusual id with ' + lab, 'state_poison', 'medium', open + '|' + closed, 'allow|deny', 'any string id opens and closes cleanly'); }
 { const w = who(); for (let i = 0; i < 4; i++) call(S(w, 'o' + i), at(i)); call(E(w, 'o2'), at(10)); call(E(w, 'o0'), at(11)); call(E(w, 'o3'), at(12));
-  const a = poll(w, 10000); call(E(w, 'o1'), at(13)); expect('E10 four scripts, closed in a shuffled order', 'silent_lie', 'medium', a + '|' + poll(w, 20000), 'allow|deny', 'the last open script keeps the Poll open, then none'); }
+  const a = poll(w, 10000); call(E(w, 'o1'), at(13)); call(C(w), at(14)); expect('E10 four scripts, closed in a shuffled order', 'silent_lie', 'medium', a + '|' + poll(w, 20000), 'allow|deny', 'the last open script keeps the Poll open, then none'); }
 
 // ===================== F. concurrency: real parallel hook processes
 { const d = newDir(); const w = who(); const ids = Array.from({ length: 50 }, (_, i) => 'id' + i);
@@ -196,20 +205,23 @@ for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator
   expect('F02 same: 50 whole START lines in the log', 'state_poison', 'high', whole(logOf(d), ['START']) + '/' + lines(logOf(d)).length, '50/50', 'no record lost, none torn, no junk line');
   const rs2 = await callMany(ids.slice(0, 49).map(id => E(w, id)), at(100, d));
   expect('F03 49 ENDs at one instant: all clean, 99 whole lines', 'state_poison', 'high', rs2.filter(r => v(r) !== 'allow').length + '|' + whole(logOf(d), ['START', 'END']) + '/' + lines(logOf(d)).length, '0|99/99', 'no END lost');
-  const a = poll(w, 10000, d); call(E(w, 'id49'), at(200, d)); const b = poll(w, 10000, d);
+  const a = poll(w, 10000, d); call(E(w, 'id49'), at(200, d)); call(C(w), at(300, d)); const b = poll(w, 10000, d);
   expect('F04 after 49 of 50 ENDs one script is open, after the 50th none', 'silent_lie', 'high', a + '|' + b, 'allow|deny', 'every END counted exactly once'); }
 { const d = newDir(); const w = who(); const a = Array.from({ length: 25 }, (_, i) => 'a' + i), b = Array.from({ length: 25 }, (_, i) => 'b' + i);
   await callMany(a.map(id => S(w, id)), at(0, d));
   const rs = await callMany([...a.map(id => E(w, id)), ...b.map(id => S(w, id))], at(100, d));
   expect('F05 25 ENDs and 25 new STARTs of one caller at one instant', 'state_poison', 'high', rs.filter(r => v(r) !== 'allow').length + '|' + whole(logOf(d), ['START', 'END']) + '/' + lines(logOf(d)).length + '|' + poll(w, 10000, d), '0|75/75|allow', 'mixed writers lose nothing; the b scripts are open');
   await callMany(b.map(id => E(w, id)), at(200, d));
-  expect('F06 then 25 ENDs of the b scripts: Poll', 'silent_lie', 'high', poll(w, 10000, d) + '|' + whole(logOf(d), ['START', 'END']) + '/' + lines(logOf(d)).length, 'deny|100/100', 'all closed'); }
+  const grown = whole(logOf(d), ['START', 'END']) + '/' + lines(logOf(d)).length; // before the collection below adds its row
+  call(C(w), at(300, d));
+  expect('F06 then 25 ENDs of the b scripts and the Poll reply that collected them (issue 117): Poll', 'silent_lie', 'high', poll(w, 10000, d) + '|' + grown, 'deny|100/100', 'all closed'); }
 { const d = newDir(); const ws = Array.from({ length: 50 }, () => who('m'));
   const rs = await callMany(ws.map(w => S(w, 'x')), at(0, d));
   expect('F07 50 callers START at one instant: clean, 50 log files', 'state_poison', 'high', rs.filter(r => v(r) !== 'allow').length + '|files:' + files(d).length, '0|files:50', 'each caller owns one file');
   const ps = await callMany(ws.map(w => P(w)), at(10000, d));
   expect('F08 their 50 Polls at one instant', 'silent_lie', 'high', ps.map(v).filter(x => x !== 'allow').length, 0, 'every caller has its own open script');
   await callMany(ws.map(w => E(w, 'x')), at(11000, d));
+  await callMany(ws.map(w => C(w)), at(12000, d)); // issue 117: an END is delivered by a Poll reply, not by itself
   const ps2 = await callMany(ws.map(w => P(w)), at(20000, d));
   expect('F09 after the 50 ENDs, the 50 Polls at one instant', 'silent_lie', 'high', ps2.map(v).filter(x => x !== 'deny').length, 0, 'nothing runs any more'); }
 { const w = who(); const parts = []; for (let i = 0; i < 20000; i++) { parts.push(rec('START', 'o' + i, T0 + i)); parts.push(rec('END', 'o' + i, T0 + i + 1)); } parts.push(rec('START', 'keep', T0)); const d = seeded(w, parts.join('\n') + '\n');
@@ -224,14 +236,16 @@ for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator
 { const d = newDir(); const w = who(); const big = n => 'z'.repeat(100000) + n; const rs = await callMany(Array.from({ length: 30 }, (_, i) => S(w, big(i))), at(0, d));
   const ls = lines(logOf(d)); const ok = ls.filter(l => { try { const j = JSON.parse(l); return j[0] === 'START' && j[1].length > 99999; } catch { return false; } }).length;
   expect('F13 30 parallel STARTs with 100 KB ids: no line torn or mixed', 'state_poison', 'medium', rs.filter(r => v(r) !== 'allow').length + '|' + ok + '/' + ls.length, '0|30/30', 'large single appends stay whole'); }
-{ let startFirst = 0, danglingAfter = 0; for (let k = 0; k < 20; k++) { const d = newDir(); const w = who('same'); await callMany([S(w, 'x'), E(w, 'x')], at(0, d)); if (poll(w, 10000, d) === 'allow') danglingAfter++; else startFirst++; }
+{ let startFirst = 0, danglingAfter = 0; for (let k = 0; k < 20; k++) { const d = newDir(); const w = who('same'); await callMany([S(w, 'x'), E(w, 'x')], at(0, d)); call(C(w), at(100, d)); if (poll(w, 10000, d) === 'allow') danglingAfter++; else startFirst++; }
   question('F14 START and END of one id at one instant (20 rounds)', 'START won the file order ' + startFirst + ' times, END first ' + danglingAfter + ' times (then the script counts as running for 15 min)', 'Impossible with real hooks (the START is written before the tool runs, the END after). My view: ignore.'); }
 { let denied = 0; for (let k = 0; k < 20; k++) { const d = newDir(); const w = who('race'); const rs = await callMany([S(w, 'x'), P(w)], at(0, d)); if (rs[1].decision === 'deny') denied++; }
   question('F15 REPL START and the Poll of the same reply at one instant (20 rounds)', denied + ' of 20 Polls denied', 'If Claude Code runs the PreToolUse hooks of one reply in parallel, the Poll can read the log before the START is written and is denied although the spec says allow. The outcome depends on the process race. Live evidence (probe log, 2026-12-18 13:31): in 7 real replies the Poll PreToolUse came 74 to 106 ms after the REPL PreToolUse, one after the other, so the race did not occur live. My view: low risk; the 3 s rule cannot help if Claude Code ever runs the hooks of one reply in parallel.'); }
 
 // ===================== G. sequences from real life
 { const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(100));
-  question('G01 script ended, result not yet delivered, the model Polls 5 s later', poll(w, 5000), 'Spec says deny and the hook denies. The model loses nothing: the result arrives with the next turn. My view: right; the STOP text already tells the model to end the turn.'); }
+  expect('G01 script ended, result not yet delivered, the model Polls 5 s later (issue 117)', 'silent_lie', 'high', poll(w, 5000), 'allow', 'The END hook fires when the script settles; the result reaches the model in a later Poll reply, and this Poll is the one that fetches it.');
+  call(C(w), at(5100));
+  expect('G01b the same caller after the Poll reply that collected the END (issue 117)', 'silent_lie', 'high', poll(w, 6000), 'deny', 'a COLLECT at or after the END delivers it'); }
 { const w = who(); call(S(w, 'a'), at(0)); const a = poll(w, 14 * 60000), b = poll(w, 16 * 60000);
   expect('G02 START that never gets an END (session restarted, user pressed Esc, permission refused, another hook denied the REPL after this one recorded START): Poll 14 min later, Poll 16 min later', 'silent_lie', 'high', a + '|' + b, 'allow|deny', 'Issue #34 decision (2026-12-20): an open START counts as running for at most 15 min (the REPL stops a script at 10 min, plus margin), not 2 h, so a START that never gets an END is not a free pass for idle Polls of that caller for 2 h. Evidence, live state dir read-only 2026-12-18 13:33: of 688 recorded STARTs, at least 1 never got an END although 82 later events followed in the same log; about 0.15 percent, so a session with 500 scripts has roughly even odds of one.'); }
 { const w = who(); call(S(w, 'a'), at(0)); call(S(w, 'b'), at(1000)); call(E(w, 'b'), at(1100));
@@ -242,14 +256,14 @@ for (const [lab, id] of [['newline', 'line\nbreak'], ['U+2028', 'sep\u2028arator
 for (const [tool, input] of [['REPL', { code: 'await sleep(60000)' }], ['Bash', { command: 'sleep 120' }], ['PowerShell', { command: 'Start-Sleep 99' }], ['mcp__serena__execute_shell_command', { command: 'sleep 99' }], ['Poll', {}]]) {
   for (const ev of ['PostToolUse', 'PostToolUseFailure']) { const r = call(post(tool, { session_id: uid('post'), tool_input: input }, ev), at(0));
     expect('G06 ' + ev + ' for ' + tool + ' prints nothing', 'silent_lie', 'high', v(r) + '|' + r.stdout, 'allow|', 'no decision output on PostToolUse events, whatever the tool input says'); } }
-{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a', 'PostToolUseFailure'), at(100)); call(S(w, 'b'), at(200)); call(E(w, 'b', 'PostToolUseFailure'), at(300));
+{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a', 'PostToolUseFailure'), at(100)); call(S(w, 'b'), at(200)); call(E(w, 'b', 'PostToolUseFailure'), at(300)); call(C(w), at(400));
   expect('G07 two failed scripts (PostToolUseFailure) close both', 'silent_lie', 'medium', poll(w, 10000), 'deny', 'failure is an end'); }
 { const w = who(); const a = call(S(w, 'a', 'await sleep(60000)'), at(0)); const b = call(P(w), at(100));
   expect('G08 a REPL denied for waiting opens no Poll window', 'silent_lie', 'high', v(a) + '|' + v(b), 'deny|deny', 'a denied script is not running'); }
 
-{ const w = who(); const d = newDir(); call(S(w, 'a'), at(0, d)); const r = call(post('REPL', { ...w, tool_use_id: 'a', tool_response: { stdout: 'o'.repeat(900000) } }), at(5000, d));
+{ const w = who(); const d = newDir(); call(S(w, 'a'), at(0, d)); const r = call(post('REPL', { ...w, tool_use_id: 'a', tool_response: { stdout: 'o'.repeat(900000) } }), at(5000, d)); call(C(w), at(6000, d));
   expect('G09 an END with a 900 KB tool_response closes the script, in time', 'hang', 'medium', vt(r) + '|' + r.stdout + '|' + poll(w, 20000, d), 'allow||deny', 'a big script result does not slow or lose the END'); }
-for (const [lab, resp] of [['null', null], ['string', 'done'], ['array', [1, 2]], ['missing', undefined]]) { const w = who(); const d = newDir(); call(S(w, 'a'), at(0, d)); const r = call(post('REPL', { ...w, tool_use_id: 'a', tool_response: resp }), at(5000, d));
+for (const [lab, resp] of [['null', null], ['string', 'done'], ['array', [1, 2]], ['missing', undefined]]) { const w = who(); const d = newDir(); call(S(w, 'a'), at(0, d)); const r = call(post('REPL', { ...w, tool_use_id: 'a', tool_response: resp }), at(5000, d)); call(C(w), at(6000, d));
   expect('G10 an END with tool_response ' + lab + ' closes the script', 'silent_lie', 'low', v(r) + '|' + poll(w, 20000, d), 'allow|deny', 'the shape of the result never decides about the END'); }
 
 // ===================== H. append-only, never delete, growth
@@ -278,6 +292,24 @@ for (const [label, input] of [['empty stdin', ''], ['cut-off JSON', '{"hook_even
   expect('I02 a 900 KB Poll with an open script', 'hang', 'medium', vt(r), 'allow', 'a large input still gets its answer within 2 s'); }
 { const w = who(); const d = newDir(); const r = call(pre('REPL', { code: 'log(1);\n'.repeat(110000) }, { ...w, tool_use_id: 'big' }), at(0, d));
   expect('I03 a 880 KB allowed script is recorded and opens the Poll', 'hang', 'medium', vt(r) + '|' + poll(w, 10000, d), 'allow|allow', 'big code is read once, START still written'); }
+
+// ===================== J. issue 117: an END is never a delivery (synthetic times; START at 0)
+{ const w = who(); call(S(w, 'a'), at(0)); call(C(w, 'c1'), at(3500)); call(E(w, 'a'), at(5500));
+  expect('J01 a status-only Poll reply, then the END: the next Poll is allowed (known answer a)', 'silent_lie', 'high', poll(w, 7300), 'allow', 'the Poll reply came before the END, so it delivered nothing of it');
+  call(C(w, 'c2'), at(7400));
+  expect('J02 after the Poll reply that came after the END, a Poll is a wait (known answer a)', 'silent_lie', 'high', poll(w, 9000), 'deny', 'a COLLECT at or after the END delivers it'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(3800)); call(C(w), at(3900));
+  expect('J03 the Poll reply that carries the settle comes right after the END: the next Poll is a wait (known answer b)', 'silent_lie', 'high', poll(w, 10000), 'deny', 'the Poll reply was recorded after the END'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(300));
+  expect('J04 a script that ended after 0.3 s and no Poll since: one Poll is allowed (known answer c)', 'silent_lie', 'high', poll(w, 5000), 'allow', 'an END is no delivery');
+  call(C(w), at(5100));
+  expect('J05 after that Poll reply collected it, the next Poll is a wait (known answer c)', 'silent_lie', 'high', poll(w, 6000), 'deny', 'a COLLECT at or after the END delivers it'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(E(w, 'a'), at(5000)); call(C(w), at(5000));
+  expect('J06 a Poll reply at the very time of the END delivers it', 'silent_lie', 'medium', poll(w, 6000), 'deny', 'at or after, not only after'); }
+{ const w = who(); call(S(w, 'a'), at(0)); call(C(w), at(4999)); call(E(w, 'a'), at(5000));
+  expect('J07 a Poll reply 1 ms before the END delivers nothing of it', 'silent_lie', 'medium', poll(w, 6000), 'allow', 'the END is newer than the last Poll reply'); }
+{ const d = newDir(); const w = who(); call(S(w, 'a'), at(0, d)); call(E(w, 'a'), at(100, d));
+  expect('J08 the hook writes only the END row for a script end, no COLLECT', 'state_poison', 'high', lines(logOf(d)).map(l => JSON.parse(l)[0]).join(','), 'START,END', 'a REPL END is never a delivery'); }
 
 console.log('bytes14=' + bytes14 + ' ms14=' + ms14);
 done('state-and-concurrency');

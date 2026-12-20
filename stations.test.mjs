@@ -634,18 +634,49 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   const dir = newDir();
   plain(js('log(1)', 'p3', 'a'), T0, dir);
   plain(end('p3', 'a'), T0 + 5000, dir);
-  // A synchronous end returned its result in the same tool result: its Poll is a wait. The first #4 fix let an uncollected end deliver for ten minutes.
-  check('Poll: 5 s after a synchronous script ended is a wait (was pass: ten minute window)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
-  check('Poll: 6 minutes after a synchronous script ended is a wait (was pass: ten minute window)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 5000 + 360000, dir);
-  const real = plain(poll('p3'), T0 + 10000, dir);
-  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after the end is denied and names its station', real.stdout.slice(0, 120));
+  // Issue #117: an end is never a delivery. Its Poll passes until a Poll reply is collected at or after the end (and for at most ten minutes).
+  check('Poll: 5 s after a script ended, nothing collected it: the Poll passes (issue #117; was block: sync END = END + delivery)', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 10000, dir);
+  check('Poll: 6 minutes after a script ended, nothing collected it: the Poll passes (issue #117; was block)', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 5000 + 360000, dir);
+  check('Poll: exactly 10 minutes after the end is the last pass of an uncollected end (issue #117)', poll('p3'), 'pass', 'PollWithRunningScript', T0 + 5000 + 600000, dir);
+  check('Poll: 1 ms later an uncollected end no longer opens a Poll (issue #117)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 5000 + 600001, dir);
+  plain(collect('p3'), T0 + 11000, dir);
+  check('Poll: after the Poll reply that collected the end, the Poll is a wait (issue #117)', poll('p3'), 'block', 'PollWithNothingRunning', T0 + 12000, dir);
+  const real = plain(poll('p3'), T0 + 12000, dir);
+  if (real.stdout.includes('"deny"') && real.stdout.includes('[station: PollWithNothingRunning]')) passed++; else fail('Poll: the real Poll after the collection is denied and names its station', real.stdout.slice(0, 120));
 }
 {
   const dir = newDir();
   plain(js('log(1)', 'p4', 'a'), T0, dir);
   plain(end('p4', 'a'), T0 + 1000, dir);
   check('Poll: a start 3 s old, already ended, still pairs with its Poll', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3000, dir);
-  check('Poll: 3 001 ms after that start is a wait (was pass: ten minute window)', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3001, dir);
+  check('Poll: 3 001 ms after that start still passes while no Poll reply collected the end (issue #117; was block)', poll('p4'), 'pass', 'PollWithRunningScript', T0 + 3001, dir);
+  plain(collect('p4'), T0 + 3100, dir);
+  check('Poll: once a Poll reply collected the end, a Poll more than 3 s after the start is a wait', poll('p4'), 'block', 'PollWithNothingRunning', T0 + 3200, dir);
+}
+// Issue #117 known answers (synthetic times, start at T0): an end is never a delivery; a Poll reply collected at or after it is.
+{
+  const dir = newDir();
+  plain(js('log(1)', 'i17a', 'a'), T0, dir);
+  plain(pollResult('i17a', 'status only: running'), T0 + 3500, dir);
+  plain(end('i17a', 'a'), T0 + 5500, dir);
+  check('Poll (issue #117 a): an end after a status-only Poll reply is undelivered, the next Poll passes', poll('i17a'), 'pass', 'PollWithRunningScript', T0 + 7300, dir);
+  plain(collect('i17a'), T0 + 7400, dir);
+  check('Poll (issue #117 a): after the Poll reply that came after the end, a Poll is a wait', poll('i17a'), 'block', 'PollWithNothingRunning', T0 + 9000, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'i17b', 'a'), T0, dir);
+  plain(end('i17b', 'a'), T0 + 3800, dir);
+  plain(pollResult('i17b', settledEvent(7)), T0 + 3900, dir);
+  check('Poll (issue #117 b): the Poll reply that carried the settle came right after the end, so a Poll is a wait', poll('i17b'), 'block', 'PollWithNothingRunning', T0 + 10000, dir);
+}
+{
+  const dir = newDir();
+  plain(js('log(1)', 'i17c', 'a'), T0, dir);
+  plain(end('i17c', 'a'), T0 + 300, dir);
+  check('Poll (issue #117 c): a script that ended after 0.3 s and no Poll since: one Poll passes', poll('i17c'), 'pass', 'PollWithRunningScript', T0 + 5000, dir);
+  plain(collect('i17c'), T0 + 5100, dir);
+  check('Poll (issue #117 c): after its collection the next Poll is a wait', poll('i17c'), 'block', 'PollWithNothingRunning', T0 + 6000, dir);
 }
 // Issue #4, async REPL: only the Poll result that carries the settle delivers the script.
 {
@@ -670,7 +701,9 @@ check('shell: arithmetic the reader cannot work out is not a short pause', sh('s
   const dir = newDir();
   plain(js('log(1)', 'p9', 'a'), T0, dir);
   plain({ ...dispatchEnd('p9', 'a', 7), tool_response: '(dispatched #7) and then the real output' }, T0 + 200, dir);
-  check('Poll: a receipt followed by more text is a real result, so the script ended and its Poll is a wait', poll('p9'), 'block', 'PollWithNothingRunning', T0 + 20000, dir);
+  check('Poll: a receipt followed by more text is a real result: the script ended, and its Poll passes until a Poll reply collects it (issue #117; was block)', poll('p9'), 'pass', 'PollWithRunningScript', T0 + 20000, dir);
+  plain(collect('p9'), T0 + 21000, dir);
+  check('Poll: after that collection the Poll is a wait', poll('p9'), 'block', 'PollWithNothingRunning', T0 + 22000, dir);
 }
 {
   const dir = newDir();
