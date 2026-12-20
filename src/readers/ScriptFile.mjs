@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { config } from '../HookEvent.mjs';
 
@@ -18,9 +18,10 @@ export class ScriptFile {
   static judge(kind, args, cwd, judge) {
     if (!Object.hasOwn(rules, kind) || ScriptFile.#judging) return false;
     const rule = rules[kind];
-    const { path, flags, targets } = rule.flags ? ScriptFile.#makefile(rule, args) : ScriptFile.#script(rule, args);
+    const { path, flags, targets, directory = cwd } = rule.flags ?
+      ScriptFile.#makefile(rule, args, cwd) : ScriptFile.#script(rule, args);
     if (!path || flags.some(flag => rule.skip?.includes(flag))) return false;
-    let text = ScriptFile.#read(resolve(cwd, path));
+    let text = ScriptFile.#read(resolve(directory, path));
     if (text === undefined) return false;
     if (rule.flags) text = ScriptFile.#recipe(text, targets);
     ScriptFile.#judging = true;
@@ -43,14 +44,48 @@ export class ScriptFile {
 
   // The makefile named by a file flag and the targets to build. Make accepts
   // flags between the targets as well.
-  static #makefile(rule, args) {
+  static #makefile(rule, args, directory) {
     const targets = [];
-    let path;
+    const flags = [];
+    let path, options = true;
     for (let i = 0; i < args.length; i++) {
-      if (rule.flags.includes(args[i])) path = args[++i];
-      else if (!args[i].startsWith('-') && !args[i].includes('=')) targets.push(args[i]);
+      const arg = args[i];
+      if (!options || !arg.startsWith('-')) {
+        if (!arg.includes('=')) targets.push(arg);
+        continue;
+      }
+      if (arg === '--') {
+        options = false;
+        continue;
+      }
+
+      // A value consumes the rest of a short option group, even if it contains n.
+      const long = arg.startsWith('--');
+      for (let j = 1; j < arg.length; j++) {
+        const flag = long ? arg.split('=', 1)[0] : '-' + arg[j];
+        flags.push(flag);
+        const attached = arg.slice(long ? flag.length + 1 : j + 1);
+        if (rule.directories.includes(flag) || rule.flags.includes(flag)) {
+          const value = attached || args[++i];
+          if (!value) return {};
+          if (rule.directories.includes(flag)) directory = resolve(directory, value);
+          else path = value;
+          break;
+        }
+        if (['-I', '-o', '-W', '-E', '--include-dir', '--old-file', '--assume-old',
+          '--what-if', '--new-file', '--assume-new', '--eval'].includes(flag)) {
+          if (!attached) i++;
+          break;
+        }
+        if (['-j', '-l', '--jobs', '--load-average', '--max-load'].includes(flag)) {
+          if (!attached && /^\d+(?:\.\d+)?$/.test(args[i + 1])) i++;
+          break;
+        }
+        if (long || flag === '-O') break;
+      }
     }
-    return { path, flags: args, targets };
+    path ??= ['GNUmakefile', 'makefile', rule.default].find(name => existsSync(resolve(directory, name)));
+    return { path, flags, targets, directory };
   }
 
   // Everything is checked on the open descriptor, so a path swapped for a FIFO

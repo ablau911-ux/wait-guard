@@ -98,7 +98,8 @@
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
     "promise": "\\bnew\\s+promise\\s*\\(|\\bpromise\\s*\\.\\s*(?:any|race)\\s*\\(",
     "script file": "(?<![\\w.-])(?:bash|sh|zsh|dash|ksh|node\\d*|python[\\d.]*)(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?[^\\s;&|]*\\.(?:sh|bash|js|mjs|cjs|py)(?![\\w.])",
-    "makefile": "(?<![\\w.-])make(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?(?:-f|--file|--makefile)\\s+[^\\s;&|]",
+    "makefile": "(?<![\\w.-])make(?:\\.exe)?\\s+[^\\s;&|]",
+    "local script": "\\.(?:sh|bash|ps1|cmd|bat|ts|tsx|py)(?![\\w.])",
     "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+",
     "listener": "(?<![\\w-])(?:nc|ncat|netcat)(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z0-9]*l[a-z0-9]*|--listen)(?![\\w-])",
     "curl limit": "(?<![\\w-])curl(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z]*m|--max-time)(?![a-z-])",
@@ -266,7 +267,15 @@
       "shell": { "skip": ["-n"] },
       "node": { "extensions": [".js", ".mjs", ".cjs"], "skip": ["--check", "-c"] },
       "python": { "extensions": [".py"] },
-      "make": { "flags": ["-f", "--file", "--makefile"], "skip": ["-n", "--dry-run", "--just-print", "--recon", "-C", "--directory"] }
+      "powershell": { "extensions": [".ps1"], "fileFlag": "-file" },
+      "cmd": { "extensions": [".cmd", ".bat"] },
+      "tsx": { "extensions": [".ts", ".tsx"], "reader": "node" },
+      "make": { "flags": ["-f", "--file", "--makefile"], "directories": ["-C", "--directory"], "default": "Makefile", "skip": ["-n", "--dry-run", "--just-print", "--recon"] }
+    },
+    "changeDirectory": "cd",
+    "scriptLaunchers": { "py": "python", "tsx": "tsx" },
+    "directScripts": {
+      ".sh": "shell", ".bash": "shell", ".ps1": "powershell"
     },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],

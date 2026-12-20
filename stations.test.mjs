@@ -1512,6 +1512,69 @@ const get = () => new Promise(r => http.get('http://127.0.0.1:3016/', res => r(r
   const makefile = put('Makefile', 'all:\n\t@echo all\n\nwait:\n\t@sleep 60\n\nquick:\n\t-sleep 2\n');
   const limit = 65536;
 
+  // Issue #123. Use the same bounded file reader for alternate launch forms.
+  const root123 = fixed('').replace(/\/$/, '');
+  for (const [name, seconds] of [['wait', 60], ['short', 2]]) {
+    put(name + '.sh', 'sleep ' + seconds);
+    put(name + '.ps1', 'Start-Sleep -Seconds ' + seconds);
+    put(name + '.py', 'import time\ntime.sleep(' + seconds + ')');
+  }
+  put('wait.ts', timer(60000));
+  put('wait.cmd', 'timeout /t 60');
+  put('short.ts', timer(2000));
+  put('short.cmd', 'timeout /t 2');
+  writeFileSync(join(dir, 'Makefile'), 'short:\n\tsleep 2\n', { flag: 'a' });
+  // Issue #123: GNU make reads GNUmakefile first, so its echo target runs, not the 60 s one.
+  const gnu = join(dir, 'gnu');
+  mkdirSync(gnu);
+  writeFileSync(join(gnu, 'GNUmakefile'), 'wait:\n\t@echo work\n');
+  writeFileSync(join(gnu, 'Makefile'), 'wait:\n\t@sleep 60\n');
+  // Issue #123: make -C reads the folder it names; the cwd holds no Makefile of its own.
+  const c37 = join(dir, 'c37');
+  mkdirSync(join(c37, 'jobs'), { recursive: true });
+  writeFileSync(join(c37, 'jobs', 'Makefile'), 'wait:\n\t@sleep 60\n');
+  const c38 = join(dir, 'c38');
+  mkdirSync(join(c38, 'jobs'), { recursive: true });
+  writeFileSync(join(c38, 'jobs', 'Makefile'), 'short:\n\tsleep 2\n');
+  check('#123 1 ./wait.sh', inDir(sh(`./wait.sh`)), 'block', 'LongPause');
+  check('#123 2 source dir/wait.sh', inDir(sh(`source "${root123}/wait.sh"`)), 'block', 'LongPause');
+  check('#123 3 . ./wait.sh', inDir(sh(`. ./wait.sh`)), 'block', 'LongPause');
+  check('#123 4 "dir/wait.sh"', inDir(sh(`"${root123}/wait.sh"`)), 'block', 'LongPause');
+  check('#123 5 make wait', inDir(sh(`make wait`)), 'block', 'LongPause');
+  check('#123 6 make -C "dir" wait', inDir(sh(`make -C "${root123}" wait`)), 'block', 'LongPause');
+  check('#123 7 & dir/wait.ps1', inDir(ps(`& "${root123}/wait.ps1"`)), 'block', 'LongPause');
+  check('#123 8 .\\wait.ps1', inDir(ps(`.\\wait.ps1`)), 'block', 'LongPause');
+  check('#123 9 pwsh -File "dir/wait.ps1"', inDir(ps(`pwsh -File "${root123}/wait.ps1"`)), 'block', 'LongPause');
+  check('#123 10 py "dir/wait.py"', inDir(sh(`py "${root123}/wait.py"`)), 'block', 'LongPause');
+  check('#123 11 npx tsx "dir/wait.ts"', inDir(sh(`npx tsx "${root123}/wait.ts"`)), 'block', 'LongPause');
+  check('#123 12 cmd //c wait.cmd', inDir(sh(`cmd //c wait.cmd`)), 'block', 'LongPause');
+  check('#123 13 cd "dir" && bash wait.sh', inDir(sh(`cd "${root123}" && bash wait.sh`), tmpdir()), 'block', 'LongPause');
+  check('#123 14 bash "dir/wait.sh"', inDir(sh(`bash "${root123}/wait.sh"`)), 'block', 'LongPause');
+  check('#123 15 make -f "dir/Makefile" wait', inDir(sh(`make -f "${root123}/Makefile" wait`)), 'block', 'LongPause');
+  check('#123 16 python3 wait.py', inDir(sh(`python3 wait.py`)), 'block', 'LongPause');
+  check('#123 17 bash wait.sh', inDir(sh(`bash wait.sh`)), 'block', 'LongPause');
+  check('#123 18 ./short.sh', inDir(sh(`./short.sh`)), 'pass', 'ShortPause');
+  check('#123 19 bash "dir/short.sh"', inDir(sh(`bash "${root123}/short.sh"`)), 'pass', 'ShortPause');
+  check('#123 20 make short', inDir(sh(`make short`)), 'pass', 'ShortPause');
+  check('#123 21 .\\short.ps1', inDir(ps(`.\\short.ps1`)), 'pass', 'ShortPause');
+  check('#123 22 py "dir/short.py"', inDir(sh(`py "${root123}/short.py"`)), 'pass', 'ShortPause');
+  check('#123 23 powershell -File wait.ps1', inDir(ps(`powershell -File wait.ps1`)), 'block', 'LongPause');
+  check('#123 24 cmd /c wait.cmd', inDir(sh(`cmd /c wait.cmd`)), 'block', 'LongPause');
+  check('#123 25 make -sn wait (dry run)', inDir(sh(`make -sn wait`)), 'pass');
+  check('#123 26 make -ns wait (dry run)', inDir(sh(`make -ns wait`)), 'pass');
+  check('#123 27 make -s wait (silent run)', inDir(sh(`make -s wait`)), 'block', 'LongPause');
+  check('#123 28 GNUmakefile first', inDir(sh(`make wait`), gnu), 'pass');
+  check('#123 29 source dir/short.sh', inDir(sh(`source "${root123}/short.sh"`)), 'pass', 'ShortPause');
+  check('#123 30 . ./short.sh', inDir(sh(`. ./short.sh`)), 'pass', 'ShortPause');
+  check('#123 31 "dir/short.sh"', inDir(sh(`"${root123}/short.sh"`)), 'pass', 'ShortPause');
+  check('#123 32 make -C "dir" short', inDir(sh(`make -C "${root123}" short`)), 'pass', 'ShortPause');
+  check('#123 33 pwsh -File "dir/short.ps1"', inDir(ps(`pwsh -File "${root123}/short.ps1"`)), 'pass', 'ShortPause');
+  check('#123 34 npx tsx "dir/short.ts"', inDir(sh(`npx tsx "${root123}/short.ts"`)), 'pass', 'ShortPause');
+  check('#123 35 cmd //c short.cmd', inDir(sh(`cmd //c short.cmd`)), 'pass', 'ShortPause');
+  check('#123 36 cd "dir" && bash short.sh', inDir(sh(`cd "${root123}" && bash short.sh`), tmpdir()), 'pass', 'ShortPause');
+  check('#123 37 make -C./jobs wait (folder joined to -C)', inDir(sh(`make -C./jobs wait`), c37), 'block', 'LongPause');
+  check('#123 38 make -Cjobs short', inDir(sh(`make -Cjobs short`), c38), 'pass', 'ShortPause');
+
   check('script file: bash runs a file that sleeps 60 s', inDir(sh('bash ' + s60)), 'block', 'LongPause');
   check('script file: sh runs a file that sleeps 60 s', inDir(sh('sh ' + s60)), 'block', 'LongPause');
   check('script file: a file with CRLF line ends', inDir(sh('bash ' + put('crlf.sh', 'sleep 60\r\n'))), 'block', 'LongPause');

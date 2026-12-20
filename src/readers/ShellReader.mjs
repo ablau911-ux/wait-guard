@@ -1,3 +1,4 @@
+import { resolve, extname } from 'node:path';
 import { config } from '../HookEvent.mjs';
 import { EndlessFollow } from '../stations/EndlessFollow.mjs';
 import { Net } from '../Net.mjs';
@@ -574,11 +575,12 @@ export class ShellReader {
   // A command that runs a local file is judged like the same text typed in its
   // place. True when a file was read; false leaves the command as it was.
   script(kind, args, context, depth, fact) {
-    const nested = { ...context, powershell: false, ampersand: true };
-    const read = kind === 'python' ? text => this.spend(text, context) && this.inline(text, fact, shell.python) :
-      kind === 'node' ? text => this.spend(text, context) && this.nodeFile(text, context) :
+    const nested = { ...context, powershell: kind === 'powershell', ampersand: kind !== 'cmd' };
+    const reader = shell.scriptFiles[kind]?.reader ?? kind;
+    const read = reader === 'python' ? text => this.spend(text, context) && this.inline(text, fact, shell.python) :
+      reader === 'node' ? text => this.spend(text, context) && this.nodeFile(text, context) :
       text => this.scan(text, nested, depth + 1);
-    return ScriptFile.judge(kind, args, this.cwd, read);
+    return ScriptFile.judge(kind, args, context.cwd ?? this.cwd, read);
   }
 
   // File text that is read again costs expansion budget, as a nested shell does.
@@ -770,6 +772,9 @@ export class ShellReader {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
           const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe, call);
+          if (end === '&&' && words[0] === shell.changeDirectory && words.length === 2 && words[1]) {
+            current = { ...current, cwd: resolve(current.cwd ?? this.cwd, words[1]) };
+          }
           if (joins && !background) {
             if (jobs.length > 1) {
               const group = { parent: current.branch };
@@ -946,6 +951,20 @@ export class ShellReader {
     }
     if (context.powershell && shell.startProcess.names.includes(name) &&
         this.startProcess(args, quotes.slice(i), context, depth)) {
+      if (deadline < waitMs) this.cap(before, deadline, context);
+      return;
+    }
+    const path = words[i - 1];
+    const direct = (local || absolutePath.test(path)) && (!context.powershell || call || !quotes[i - 1]) &&
+      shell.directScripts[extname(path).toLowerCase()];
+    const fileFlag = powershell ? args.findIndex(arg => arg.toLowerCase() === shell.scriptFiles.powershell.fileFlag) : -1;
+    const cmdFlag = name === shell.cmd ? args.findIndex(arg => commandFlag.test(arg)) : -1;
+    const file = direct ? [direct, [path]] :
+      shell.sourcing.includes(name) ? ['shell', args] :
+      Object.hasOwn(shell.scriptLaunchers, name) ? [shell.scriptLaunchers[name], args] :
+      fileFlag >= 0 && !args.slice(0, fileFlag).some(arg => commandFlag.test(arg)) ? ['powershell', args.slice(fileFlag + 1)] :
+      cmdFlag >= 0 ? ['cmd', args.slice(cmdFlag + 1)] : undefined;
+    if (file && this.script(...file, context, depth, fact)) {
       if (deadline < waitMs) this.cap(before, deadline, context);
       return;
     }
