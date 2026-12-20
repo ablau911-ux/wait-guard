@@ -147,6 +147,46 @@ function limitsNetwork(name, args) {
     args[k - 1] === '-c' && shell.networkLimits[name].includes(arg.split('=')[0].toLowerCase()));
 }
 
+// A variable reference: a name, a name in braces, or a special parameter such as $@.
+const reference = /\$(?:\w+|\{[#\-\w.,:$@[\]]+\}|[@*#?$!])/y;
+
+// What is left of a word when every command substitution and variable is taken out.
+function literalPart(word) {
+  let rest = '';
+  let found = false;
+  for (let i = 0; i < word.length;) {
+    if (word[i] === '$') {
+      const group = word[i + 1] === '(' && word[i + 2] !== '(';
+      reference.lastIndex = i;
+      if (group || reference.test(word)) {
+        i = group ? afterGroup(word, i + 1) : reference.lastIndex;
+        found = true;
+        continue;
+      }
+    }
+    rest += word[i++];
+  }
+  return { rest, found };
+}
+
+// What an echo or printf command writes, or nothing for any other command.
+function echoed(words) {
+  if (!shell.echoes.includes(executable(words[0] ?? ''))) return;
+  const start = words.findIndex((word, index) => index && !/^-[neE]+$/.test(word));
+  return start < 0 ? '' : words.slice(start).join(' ').replaceAll('\\n', '\n');
+}
+
+// What a list of only echo and printf commands writes, or nothing when anything else runs.
+function written(source, powershell = false) {
+  const lines = [];
+  for (const { words, subs, docs, end } of commands(source, powershell, () => {})) {
+    const text = subs.length || docs.length || !['', '\n', ';'].includes(end) ? undefined : echoed(words);
+    if (text === undefined) return;
+    lines.push(text);
+  }
+  return lines.length ? lines.join('\n') : undefined;
+}
+
 function rangeLength(first, last, step) {
   const stride = (Math.abs(Number(step)) || 1) * (first <= last ? 1 : -1);
   return Math.max(0, Math.floor((last - first) / stride) + 1);
@@ -232,9 +272,10 @@ function* commands(source, powershell, onComment) {
   const heredoc = /<<-?[ \t]*\\?(['"]?)([\w.-]+)\1/y;
   const hereString = /@(['"])[ \t]*\n/y;
   const variable = /\$?\{[#\-\w.,:$@[\]]+\}/y;
-  const redirect = /(?:&>>?|\d*>>?|\d*<)(?:&\d+|[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|()]+))/y;
+  const redirect = /(?:&>>?|\d*>>?|\d*<)(?:&\d+|[ \t]*(?!<\()(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|()]+))/y;
   const pending = [];
   const line = [];
+  let probes = source.length;
   let words = [], quotes = [], subs = [], docs = [];
   let quote = '', word = '', quoted = false, drive = false;
   function finish() {
@@ -290,6 +331,14 @@ function* commands(source, powershell, onComment) {
       quote = ch;
       quoted = true;
       i++;
+      continue;
+    }
+    // A process substitution runs its command and hands over the output as a file name.
+    if (!powershell && ch === '<' && next === '(') {
+      const end = afterGroup(source, i + 1);
+      subs.push(source.slice(i + 2, end - 1));
+      word += source.slice(i, end);
+      i = end;
       continue;
     }
     if (ch === '#' && !word && !quoted) {
@@ -360,6 +409,18 @@ function* commands(source, powershell, onComment) {
         i = end + suffix.length;
       } else i = end;
       continue;
+    }
+    // An arithmetic command, (( ... )), holds no command: its words are numbers and names.
+    // The look-ahead for its end has a budget of one pass over the source.
+    if (!powershell && ch === '(' && next === '(' && !word && probes > 0) {
+      const inner = afterGroup(source, i + 1);
+      probes -= inner - i;
+      if (source[inner] === ')') {
+        finish();
+        words.push(source.slice(i, inner + 1));
+        i = inner + 1;
+        continue;
+      }
     }
     if (ch === '>' || ch === '<' || (ch === '&' && next === '>') || (!word && /\d/.test(ch) && next === '>')) {
       redirect.lastIndex = i;
@@ -502,6 +563,7 @@ export class ShellReader {
     let closed;
     let chainStart;
     let pipe;
+    let call = false;
     const onComment = text => { this.data ||= net.catch(text).length > 0; };
     for (const part of commands(source, context.powershell, onComment)) {
       let { words, subs, docs, end } = part;
@@ -579,7 +641,7 @@ export class ShellReader {
       if (words.length) {
         try {
           const quotes = words.length === originalLength ? part.quotes : part.quotes.slice(originalLength - words.length);
-          const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe);
+          const joins = this.command(words, quotes, docs, current, depth, end === '|' ? { ...pipe, output: true } : pipe, call);
           if (joins && !background) {
             if (jobs.length > 1) {
               const group = { parent: current.branch };
@@ -608,6 +670,8 @@ export class ShellReader {
       if (background && (closed ?? from) < this.items.length) jobs.push([closed ?? from, this.items.length]);
       pipe = end === '|' ? pipe ?? { start } : undefined;
       previous = end === '|' ? words.join(' ') : '';
+      // The PowerShell call operator stands alone in front of the command it runs.
+      call = context.powershell && end === '&' && !originalLength;
     }
     // Only jobs still outstanding at the end of this shell are background.
     for (const [from, to] of jobs) this.backgrounds.set(from, Math.max(to, this.backgrounds.get(from) ?? 0));
@@ -619,13 +683,18 @@ export class ShellReader {
     if (quoted && !value.includes('$(')) this.data ||= net.catch(value).length > 0;
   }
 
+  // Every expansion of a variable takes from one budget, so no input can blow it up.
+  charge(size) {
+    if (size > this.remaining) throw new RangeError('variable expansion');
+    this.remaining -= size;
+  }
+
   duration(value, unit = 's') {
     if (!value) return NaN;
     const variable = /^\$\{?(\w+)\}?$/.exec(value);
     if (variable) {
       value = this.constants.get(variable[1]) ?? '';
-      if (value.length > this.remaining) throw new RangeError('variable expansion');
-      this.remaining -= value.length;
+      this.charge(value.length);
     }
     if (value.startsWith('(') && value.endsWith(')')) value = '$((' + value.slice(1, -1) + '))';
     if (value.startsWith('$((') && value.endsWith('))')) {
@@ -635,9 +704,9 @@ export class ShellReader {
     return number ? Number(number[1]) * shell.units[number[2].toLowerCase() || unit] : NaN;
   }
 
-  command(words, quotes, docs, context, depth, pipe) {
+  command(words, quotes, docs, context, depth, pipe, call) {
     if (words.length === 1 && !docs.length && !pipe &&
-        words[0].length < shortestSign && !words[0].includes('=')) return;
+        words[0].length < shortestSign && !/[=$]/.test(words[0])) return;
     let i = 0;
     let deadline = Infinity;
     let name, local;
@@ -658,6 +727,17 @@ export class ShellReader {
           this.assign(raw.slice(1), words[i] ?? '', quotes[i]);
           return;
         }
+        continue;
+      }
+      // A PowerShell variable names a command only after the call operator.
+      const expansion = context.powershell && !call ? undefined : this.computed(raw, quotes[i - 1], context.powershell);
+      if (expansion) {
+        this.charge(words.length);
+        const moved = [];
+        quotes.forEach((quoted, k) => { if (quoted) moved[k < i ? k : k + expansion.length - 1] = true; });
+        words = [...words.slice(0, i - 1), ...expansion, ...words.slice(i)];
+        quotes = moved;
+        i--;
         continue;
       }
       name = executable(raw);
@@ -705,11 +785,17 @@ export class ShellReader {
       return true;
     }
     const before = this.items.length;
+    const commandFlag = posix ? flags.posix : powershell ? flags.powershell : flags.cmd;
     if (pipe && (posix || powershell || name === shell.cmd || inline)) {
       // Filters can pass input to another interpreter. Consume each prefix once.
+      // A shell with no script of its own reads the text that echo or printf wrote.
+      const stdin = !inline && !args.some(arg => commandFlag.test(arg) || arg === '<<<');
       for (let j = pipe.start; j < before; j++) {
         const item = this.items[j];
-        if (item.type === 'mention' && hasPause(item.text)) item.type = 'unknown';
+        if (item.type !== 'mention' || !hasPause(item.text)) continue;
+        const code = stdin ? echoed(item.text.split(' ')) : undefined;
+        if (code === undefined) item.type = 'unknown';
+        else this.scan(code, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
       }
       pipe.start = before;
     }
@@ -723,12 +809,14 @@ export class ShellReader {
       if (deadline < waitMs) this.cap(before, deadline, context);
       return;
     }
+    if (shell.sourcing.includes(name)) {
+      this.scan(this.substituted(args), { ...context, powershell: false, ampersand: true }, depth + 1);
+    }
     if (neverEnds(name, interpreter, args)) {
       this.follow(fact, name, args);
     } else if (shell.evaluate.includes(name)) {
       this.scan(args.join(' '), context, depth + 1);
     } else if (posix || powershell || name === shell.cmd) {
-      const commandFlag = posix ? flags.posix : powershell ? flags.powershell : flags.cmd;
       const flag = args.findIndex(arg => commandFlag.test(arg) || arg === '<<<');
       let script = docs.at(-1)?.body;
       if (flag >= 0) script = args.slice(flag + 1).join(' ');
@@ -736,6 +824,7 @@ export class ShellReader {
         const start = args.findIndex(arg => !arg.startsWith('-'));
         if (start >= 0) script = args.slice(start).join(' ');
       } else if (!script && posix) {
+        script = this.substituted(args);
         // A script file named on the command line is read only for a known waiter.
         const file = args.findIndex(arg => !arg.startsWith('-'));
         if (file >= 0 && waiter(args[file])) {
@@ -871,6 +960,32 @@ export class ShellReader {
     const file = /\s/.test(program) ? '"' + program + '"' : program;
     this.scan(file + ' ' + text, { ...context, powershell: false, ampersand: false }, depth + 1);
     return true;
+  }
+
+  // A command word made only of a substitution or a variable names a command the text does not
+  // show. Read it when its text is a literal: a variable set to a literal on this command line,
+  // or a substitution that only echoes a literal. Any other word is ordinary work.
+  // Gives the words that replace it.
+  computed(raw, quoted, powershell) {
+    if (!raw.includes('$')) return;
+    const { rest, found } = literalPart(raw);
+    if (rest || !found) return;
+    let text = raw;
+    reference.lastIndex = 0;
+    if (reference.test(raw) && reference.lastIndex === raw.length) {
+      text = this.constants.get(raw[1] === '{' ? raw.slice(2, -1) : raw.slice(1));
+    }
+    if (text?.startsWith('$(') && afterGroup(text, 1) === text.length) text = written(text.slice(2, -1), powershell);
+    if (text === undefined || /[$\x60]/.test(text)) return;
+    this.charge(text.length);
+    return quoted ? [text] : text.split(/\s+/).filter(Boolean);
+  }
+
+  // `bash <(echo sleep 60)` and `source <(echo sleep 60)` run what the inner echo writes.
+  substituted(args) {
+    return args.filter(arg => arg.startsWith('<('))
+      .map(arg => written(arg.slice(2, -1)))
+      .filter(code => code !== undefined).join('\n');
   }
 
   // Preserve argument boundaries for argv runners (especially sh -c).

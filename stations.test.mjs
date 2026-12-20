@@ -375,7 +375,7 @@ check('LongPause: PowerShell path that ends in a backslash before it', ps('Set-L
 // inline code and commands that run their words
 check('LongPause: python sleep written as 1e3', sh('python -c "import time; time.sleep(1e3)"'), 'block', 'LongPause');
 check('PauseOfUnknownLength: python sleep of a name', sh('python3.12 -c "import time; time.sleep(n)"'), 'block', 'PauseOfUnknownLength');
-check('unknown: text piped into a shell', sh("echo 'sleep 60' | sh"), 'note', 'UnknownBin');
+check('LongPause: text piped into a shell is read as shell code', sh("echo 'sleep 60' | sh"), 'block', 'LongPause');
 check('unknown: a bare sleep word after a command nobody listed', sh('mytool sleep 60'), 'note', 'UnknownBin');
 // script reader
 check('a shell sleep joined to a name with a value', js('const n = 60; await $("sleep " + n)'), 'block');
@@ -902,6 +902,61 @@ check('Start-Process -Wait of a short ping is a short pause', ps('Start-Process 
 check('Start-Process msiexec -Wait is work, not a wait', ps('Start-Process msiexec -ArgumentList "/i x.msi" -Wait'), 'pass');
 check('Start-Process ping without -Wait does not wait', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1"'), 'pass');
 check('Start-Process ping with -Wait:$false does not wait', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1" -Wait:$false'), 'pass');
+
+// Issue #79 (and the shell cases in the comments on #78): a command word that comes from a substitution or a variable hides the command.
+// A word that is only a substitution or a variable gives a pause of unknown length, unless a variable holds a literal on the same command line.
+check('LongPause: the command word is a substitution that echoes a literal', sh('$(echo sleep) 60'), 'block', 'LongPause');
+check('LongPause: the command word is a backtick substitution that echoes a literal', sh(B + 'echo sleep' + B + ' 60'), 'block', 'LongPause');
+check('LongPause: the command word is a quoted substitution that echoes a literal', sh('"$(echo sleep)" 60'), 'block', 'LongPause');
+check('ShortPause: a variable that no line sets is ordinary work', sh('$tool 60; sleep 2'), 'pass', 'ShortPause');
+check('LongPause: a variable set from a substitution that echoes a literal', sh('c=$(echo sleep); $c 60'), 'block', 'LongPause');
+check('LongPause: a substitution that echoes a literal, behind a wrapper', sh('sudo $(echo sleep) 60'), 'block', 'LongPause');
+check('LongPause: a substitution that echoes a literal, inside bash -c', sh("bash -c '$(echo sleep) 60'"), 'block', 'LongPause');
+check('LongPause: a substitution that echoes a literal, inside eval', sh('eval $(echo sleep) 60'), 'block', 'LongPause');
+check('LongPause: a substitution that echoes a literal with its length', sh('$(echo sleep 60)'), 'block', 'LongPause');
+check('LongPause: a substitution that runs two echo commands', sh('$(echo sleep; echo 60)'), 'block', 'LongPause');
+check('ShortPause: a substitution that echoes a variable is ordinary work', sh('$(echo $x) 60; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a substitution that runs echo and another command is ordinary work', sh('$(echo sleep; date) 60; sleep 2'), 'pass', 'ShortPause');
+for (const c of ['$(which python) -c "print(1)"', '"$@"', '$DOCKER logs app', '$(npm bin)/eslint .']) {
+  check('pass: a command word the reader cannot read is ordinary work, ' + c, sh(c), 'pass');
+  check('ShortPause: the same beside a short sleep, ' + c, sh(c + '; sleep 2'), 'pass', 'ShortPause');
+}
+check('LongPause: the command word is a variable set to a literal', sh('c=sleep; $c 60'), 'block', 'LongPause');
+check('LongPause: the variable is quoted', sh('c=sleep; "$c" 60'), 'block', 'LongPause');
+check('LongPause: the variable is in braces', sh('c=sleep; ' + D + 'c} 60'), 'block', 'LongPause');
+check('LongPause: the variable holds the command and its length', sh("c='sleep 60'; $c"), 'block', 'LongPause');
+check('LongPause: the variable is behind a wrapper', sh('c=sleep; env FOO=1 $c 60'), 'block', 'LongPause');
+check('LongPause: a variable set to a literal is read as the literal, whatever its name', sh('NODE=sleep; "$NODE" 60'), 'block', 'LongPause');
+check('ShortPause: a variable set to a literal short sleep', sh('c=sleep; $c 2'), 'pass', 'ShortPause');
+check('ShortPause: a deadline caps a sleep read from a substitution', sh('timeout 10 $(echo sleep) 60'), 'pass', 'ShortPause');
+check('ShortPause: a substitution as an argument is ordinary', sh('echo $(date); sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a substitution as the directory is ordinary', sh('cd $(git rev-parse --show-toplevel) && sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a substitution that sets a variable is ordinary', sh('x=$(git status); sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a substitution that starts a path is a path', sh('$(git rev-parse --show-toplevel)/build.sh; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a variable that starts a path is a path', sh('$HOME/bin/build.sh; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a variable that no line sets and that names a tool is ordinary work', sh('"$NODE" build.js; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a variable set from a substitution that runs another command is ordinary work', sh('NODE=$(which node); "$NODE" build.js; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a variable with an argument is ordinary work', sh('$EDITOR notes.txt; sleep 2'), 'pass', 'ShortPause');
+check('ShortPause: a variable with a default is ordinary work', sh('"' + D + 'PAGER:-less}" log.txt; sleep 2'), 'pass', 'ShortPause');
+check('LongPause: PowerShell call operator with a variable set to a literal', ps("$c = 'Start-Sleep'; & $c 60"), 'block', 'LongPause');
+check('ShortPause: a PowerShell call of a variable that no line sets is ordinary work', ps('& $tool 60; Start-Sleep 1'), 'pass', 'ShortPause');
+check('ShortPause: a PowerShell variable with no call operator is no command', ps('$x = 5; $x | Write-Host; Start-Sleep 2'), 'pass', 'ShortPause');
+check('LongPause: text piped into bash is read as shell code', sh("echo 'sleep 60' | bash"), 'block', 'LongPause');
+check('LongPause: printf piped into a shell', sh("printf 'sleep 60\\n' | sh"), 'block', 'LongPause');
+check('LongPause: text piped into a shell that reads its script from the pipe', sh("echo 'sleep 60' | bash -s"), 'block', 'LongPause');
+check('ShortPause: a short sleep piped into a shell', sh("echo 'sleep 2' | bash"), 'pass', 'ShortPause');
+check('unknown: a filter piped into a shell is still only noted', sh('grep sleep notes.txt | bash'), 'note', 'UnknownBin');
+check('LongPause: source of a process substitution', sh('source <(echo sleep 60)'), 'block', 'LongPause');
+check('LongPause: a shell that runs two echo commands from a process substitution', sh("bash <(echo 'sleep 60'; echo done)"), 'block', 'LongPause');
+check('LongPause: dot of a process substitution with quoted text', sh(". <(echo 'sleep 60')"), 'block', 'LongPause');
+check('LongPause: a shell that runs a process substitution', sh('bash <(echo sleep 60)'), 'block', 'LongPause');
+check('LongPause: a shell that reads a process substitution as its input', sh('bash < <(echo sleep 60)'), 'block', 'LongPause');
+check('MentionOnly: a process substitution given to a command that is no shell', sh('diff <(echo sleep 60) b.txt'), 'pass', 'MentionOnly');
+check('LongPause: a sleep inside a process substitution', sh('cat <(sleep 60)'), 'block', 'LongPause');
+check('ShortPause: a variable inside an arithmetic command is no command', sh('if (( $i > 1 )); then sleep 2; fi'), 'pass', 'ShortPause');
+check('ShortPause: a variable and an operator inside an arithmetic command', sh('(( $n == 5 )) && sleep 2'), 'pass', 'ShortPause');
+check('LongPause: a sleep in a subshell inside a subshell with no space between the brackets', sh('((sleep 60); echo done)'), 'block', 'LongPause');
+answer('speed: 100,000 variables that each name a wrapper', sh('c=env; ' + '$c '.repeat(100000) + 'sleep 60'), null, LIMIT);
 
 // Issue #21: PowerShell pipes may prefix JSON with a byte order mark.
 for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sleep 0.001', 'allow'], ['echo sleep', 'allow']]) {

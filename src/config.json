@@ -214,6 +214,8 @@
       "npm": { "subcommands": ["exec", "x"], "subcommandRequired": true, "values": ["--package", "-w", "--workspace", "--allow-scripts"], "switches": ["-y", "--yes", "--no", "--workspaces", "--ws", "--include-workspace-root"] }
     },
     "evaluate": ["eval", "invoke-expression", "iex"],
+    "sourcing": ["source", "."],
+    "echoes": ["echo", "printf"],
     "posix": ["bash", "sh", "zsh", "dash", "ksh"],
     "powershell": ["powershell", "pwsh"],
     "interpreters": { "python": ["-c"], "node": ["-e", "--eval", "-p", "--print"], "perl": ["-e"], "ruby": ["-e"], "php": ["-r"] },
