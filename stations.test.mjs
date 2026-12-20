@@ -1112,5 +1112,28 @@ answer('issue 85: a dev server with a limit of 3 s is allowed', js('await ' + tp
   if (r.status === 0 && r.stdout.includes('"deny"') && r.stdout.includes('[station: LongPause]')) passed++; else fail('deny reason names the station', r.stdout.slice(0, 160));
 }
 
+// ---- the PauseInLoop reason names the case that applied (issue #75): the numbers when the count is known, "unknown" when it is not
+const TIMES = String.fromCharCode(0xd7);
+function pauseInLoopReason(name, event, yes, no) {
+  const r = plain(event);
+  let reason = '';
+  try { reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch { return fail(name, 'no deny reason; stdout ' + JSON.stringify(String(r.stdout).slice(0, 100))); }
+  if (!reason.includes('[station: PauseInLoop]')) return fail(name, 'not a PauseInLoop deny: ' + JSON.stringify(reason.slice(-120)));
+  const missing = yes.filter(part => !reason.includes(part)), unwanted = no.filter(part => reason.includes(part));
+  if (missing.length || unwanted.length) return fail(name, 'missing ' + JSON.stringify(missing) + ', unwanted ' + JSON.stringify(unwanted) + ' in ' + JSON.stringify(reason.slice(-120)));
+  passed++;
+}
+const oldBoth = 'reaches the limit or has no known count', noCount = 'no known count';
+pauseInLoopReason('PauseInLoop reason: a script loop of 24 rounds of 5 s names the numbers', js('for (let i = 0; i < 24; i++) { await sleep(5000) }'),
+  ['24 rounds ' + TIMES + ' 5 s = 120 s reaches the 30 s limit'], [oldBoth, noCount, 'unknown']);
+pauseInLoopReason('PauseInLoop reason: a script loop with no known count says unknown', js('while (!done()) { await sleep(5000) }'),
+  ['the number of rounds is unknown'], [oldBoth, noCount, 'reaches the 30 s limit', ' s = ']);
+pauseInLoopReason('PauseInLoop reason: a shell range of 30 rounds of 2 s names the numbers', sh('for i in {1..30}; do curl -s localhost:3000 && break; sleep 2; done'),
+  ['30 rounds ' + TIMES + ' 2 s = 60 s reaches the 30 s limit'], [oldBoth, noCount, 'unknown']);
+pauseInLoopReason('PauseInLoop reason: a shell loop with no known count says unknown', sh('while ! curl -sf http://localhost:3000/health; do sleep 2; done'),
+  ['the number of rounds is unknown'], [oldBoth, noCount, 'reaches the 30 s limit', ' s = ']);
+pauseInLoopReason('PauseInLoop reason: a pause under a second shows as a fraction of a second', js('for (let i = 0; i < 100; i++) { await sleep(500) }'),
+  ['100 rounds ' + TIMES + ' 0.5 s = 50 s reaches the 30 s limit'], [oldBoth, noCount, 'unknown']);
+
 console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' passed');
 process.exit(failed ? 1 : 0);
