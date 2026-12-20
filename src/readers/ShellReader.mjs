@@ -598,6 +598,7 @@ export class ShellReader {
     let trailingWhile = false;
     let closed;
     let chainStart;
+    let pipedJob;
     let pipe;
     let call = false;
     const onComment = text => { this.data ||= net.catch(text).length > 0; };
@@ -623,6 +624,8 @@ export class ShellReader {
         }
       }
       let { words, subs, docs, end } = part;
+      const inputJob = pipedJob;
+      pipedJob = undefined;
       const originalLength = words.length;
       let head = words[0]?.toLowerCase();
       const start = this.items.length;
@@ -668,11 +671,16 @@ export class ShellReader {
         const timeout = receive ? -1 : args.indexOf(shell.timedWait[head]);
         const refs = args.filter((arg, i) => !shell.jobFlags.includes(arg) && arg !== shell.receiveWait &&
           (timeout < 0 || (i !== timeout && i !== timeout + 1)));
-        const bodies = refs.join(' ').split(/\s*,\s*/).map(name => jobNames.get(name));
+        const bodies = !refs.length && inputJob ? [inputJob] :
+          refs.join(' ').split(/\s*,\s*/).map(name => jobNames.get(name));
         if (bodies.every(Boolean)) {
+          if (head === shell.waitJob && end === '|' && !refs.length) pipedJob = inputJob;
           // A later unbounded join still needs the full body, even after a timeout.
           for (const body of bodies) {
             if (timeout < 0) {
+              if (body === inputJob) {
+                for (let i = body.start; i < body.end; i++) this.items[i].background = current.background;
+              }
               body.joined = true;
               boundedJobs.delete(body);
             } else if (!body.joined) boundedJobs.add(body);
@@ -703,6 +711,7 @@ export class ShellReader {
         const closer = group ? (end === '(' ? ')' : '}') : 'done';
         const alternative = end === '{' && (head === 'if' || head === 'else') ? condition : undefined;
         stack.push({ parent: alternative ? condition.parent : current, start, spin, closer, header,
+          pipeHead: context.powershell && job && !pipe && end === '{',
           doWhile: head === 'do', empty: true, alternative,
           jobName: end === '{' && assignment?.[2] === '=' && !head.includes(':') &&
             shell.job.includes(assignment[3]) && '$' + assignment[1] });
@@ -760,6 +769,10 @@ export class ShellReader {
           this.items.push({ type: 'busy', text: frame.header, shell: true, ...current });
         }
         if (frame.jobName && stack.length === 1) jobNames.set(frame.jobName, { start: frame.start, end: this.items.length });
+        // commands() skips a bare pipe after a closing brace.
+        if (frame.pipeHead && /^[ \t]*\|(?![|&])/.test(part.source.slice(part.offset))) {
+          pipedJob = { start: frame.start, end: this.items.length };
+        }
         closed = frame.start;
         trailingWhile = frame.doWhile;
         current = stack.pop().parent;
