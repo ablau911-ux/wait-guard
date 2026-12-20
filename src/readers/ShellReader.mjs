@@ -97,14 +97,35 @@ function neverEnds(name, interpreter, args) {
   const lower = args.map(arg => arg.toLowerCase());
   // Help and version output end at once.
   if (lower.some(arg => endless.exempt.includes(arg))) return false;
+  // Selectors may precede either word of a script prefix. Stop at the first
+  // non-selector so a later argument cannot become the script name.
+  function matchesPrefix(prefix) {
+    const options = Object.hasOwn(endless.scriptOptions, name) ? endless.scriptOptions[name] : [];
+    let i = 0;
+    return prefix.every(word => {
+      while (i < args.length) {
+        const option = args[i];
+        if (Object.hasOwn(endless.scriptFlags, name) && endless.scriptFlags[name].includes(option)) i++;
+        else if (options.includes(option)) i += 2;
+        else if (option.startsWith('-') && option.includes('=') && options.includes(option.split('=')[0])) i++;
+        else break;
+      }
+      return lower[i++] === word;
+    });
+  }
   // prefix: the first words. after: the word right behind a flag (python -m
   // unittest http.server runs unittest). has: a word anywhere.
   return rules.some(rule =>
-    (!rule.prefix || rule.prefix.every((word, i) => lower[i] === word)) &&
+    (!rule.prefix || matchesPrefix(rule.prefix)) &&
     (!rule.after || Object.entries(rule.after).every(([flag, word]) => {
       const at = lower.indexOf(flag);
       return at >= 0 && lower[at + 1] === word;
     })) &&
+    (!rule.exactPrefix || rule.exactPrefix.every((word, i) => args[i] === word)) &&
+    (!rule.argv || (args.length === rule.argv.length &&
+      rule.argv.every((pattern, i) => new RegExp('^(?:' + pattern + ')$').test(args[i])))) &&
+    (!rule.flags || rule.flags.every(flag => args.includes(flag))) &&
+    (!rule.any || rule.any.some(word => args.includes(word))) &&
     (!rule.has || rule.has.every(word => lower.includes(word))) &&
     !rule.without?.some(word => lower.includes(word)));
 }
@@ -869,6 +890,11 @@ export class ShellReader {
         else if (wrapper.switches?.includes(flag) && wrapper.exec) break;
       }
       if (wrapper.remote) {
+        // Inspect only client options. Remote command arguments belong to the next scan.
+        if (neverEnds(name, baseName(name), words.slice(start, i))) {
+          i = start;
+          break;
+        }
         this.noteMayWait(name, words.slice(start), { ...context, text: words.join(' '), shell: true });
         return this.scan(words.slice(i + 1).join(' '), { ...context, powershell: false, ampersand: true }, depth + 1);
       }
@@ -912,7 +938,8 @@ export class ShellReader {
       }
       pipe.start = before;
     }
-    if (Object.hasOwn(shell.runners, name) &&
+    const endlessCommand = neverEnds(name, interpreter, args);
+    if (!endlessCommand && Object.hasOwn(shell.runners, name) &&
         this.runner(shell.runners[name], args, quotes.slice(i), context, depth)) {
       if (deadline < waitMs) this.cap(before, deadline, context);
       return;
@@ -925,7 +952,7 @@ export class ShellReader {
     if (shell.sourcing.includes(name)) {
       this.scan(this.substituted(args), { ...context, powershell: false, ampersand: true }, depth + 1);
     }
-    if (neverEnds(name, interpreter, args)) {
+    if (endlessCommand) {
       this.follow(fact, name, args);
     } else if (shell.evaluate.includes(name)) {
       this.scan(args.join(' '), context, depth + 1);

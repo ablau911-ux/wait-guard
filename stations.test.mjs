@@ -1341,6 +1341,30 @@ for (const [n, e] of [
 ]) check('EndlessFollow: ' + n, e, 'block', 'EndlessFollow');
 for (const c of ['npm run dev', 'pnpm dev', 'yarn dev', 'bun dev', 'pnpm run dev', 'yarn run dev', 'bun run dev', 'pnpm dev --port 3000', 'npm run dev -- --host', 'vite', 'vite --port 3000', 'vite preview', 'next dev', 'next dev -p 4000', 'npx vite', 'npx next dev', './node_modules/.bin/vite']) check('EndlessFollow: dev server ' + c, sh(c), 'block', 'EndlessFollow');
 for (const c of ['python3 -m http.server', 'python3.12 -m http.server 8000 --bind 127.0.0.1', 'py -3 -m http.server', 'python -m http.server 8000', 'python -u -m http.server', 'npx serve', 'npx serve dist', 'npx -y serve dist', 'npx --yes --package foo serve', 'serve dist', 'http-server -p 8080', 'npx http-server']) check('EndlessFollow: static server ' + c, sh(c), 'block', 'EndlessFollow');
+// #127 and #128: foreground servers and followers still obey #85.
+for (const c of [
+  'npm -w web run dev', 'npm --prefix web run dev', 'pnpm --filter web dev',
+  'pnpm -C web dev', 'yarn workspace web dev', 'yarn --cwd web dev',
+  'bun --cwd web run dev', 'npm run -w web dev', 'npm run dev', 'pnpm dev',
+  'npm run dev --prefix web', 'python manage.py runserver', 'php -S localhost:8000',
+  'flask --app app run', 'kubectl -n default port-forward svc/web 8080:80', 'npm --silent run dev',
+  'uvicorn app:app --reload', 'flask run', 'docker compose up', 'docker run -p 8080:80 nginx',
+  'kubectl port-forward svc/web 8080:80', 'ssh -N -L 8080:localhost:80 host',
+  'npx webpack serve', 'ng serve', 'npx astro dev', 'npx wrangler dev', 'npx live-server',
+  'npx turbo dev', 'dotnet watch run', 'cargo watch -x test', 'kubectl get pods -w',
+  'docker stats', 'docker events', 'pm2 logs', 'adb logcat', 'vmstat 1',
+]) {
+  check('EndlessFollow: foreground ' + c, sh(c), 'block', 'EndlessFollow');
+  check('BackgroundJob: flag ' + c, sh(c, 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
+  check('BackgroundJob: ampersand ' + c, sh(c + ' &'), 'pass', 'BackgroundJob');
+}
+for (const c of [
+  'npm -w web run build', 'pnpm --filter web build', 'yarn workspace web test',
+  'npm --prefix web run lint', 'docker compose up -d', 'docker stats --no-stream',
+  'docker run --rm alpine echo hi', 'docker run -d -p 8080:80 nginx', 'kubectl get pods',
+  'ssh host uptime', 'docker ps', 'flask --version', 'cargo test', 'npm run build',
+  'dotnet build', 'vmstat 1 5', 'adb logcat -d', 'adb logcat -c', 'adb logcat --dump', 'docker run -d',
+]) check('pass: finite or detached ' + c, sh(c), 'pass');
 // allowed: the background, or a limit under 30 s that moves the call to the background
 check('BackgroundJob: pnpm dev with run_in_background', sh('pnpm dev', 'Bash', { run_in_background: true }), 'pass', 'BackgroundJob');
 check('BackgroundJob: pnpm dev with a trailing ampersand', sh('pnpm dev &'), 'pass', 'BackgroundJob');
