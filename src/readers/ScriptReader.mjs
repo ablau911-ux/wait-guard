@@ -323,6 +323,7 @@ export class ScriptReader {
     const bodies = [];
     this.initializers = new Map();
     this.members = new Map();
+    if (w.includes('?')) this.ternaries();
     this.toolCalls = new Map();
     const visible = Object.assign(Object.create(null), Object.fromEntries(config.shellTools.map(name => [name, name])));
     const declarations = new Map();
@@ -361,6 +362,7 @@ export class ScriptReader {
         }
       }
       if (w[i] === 'if' && w[i + 1] === '(' && pairs[i + 1]) this.alternatives(i);
+      if (w[i] === 'switch' && w[i + 1] === '(') this.switchCases(i);
       if (w[i] === 'Promise') {
         if (w[i - 1] === 'new' && w[i + 1] === '(') this.resolverTimers(i);
         if (w[i + 1] === '.' && js.parallel.includes(w[i + 2]) &&
@@ -440,6 +442,68 @@ export class ScriptReader {
 
   // The two bodies share the same maximum as members of a parallel join.
   // Use token boundaries so a condition still counts before either body.
+  // Scan backwards so each colon already knows where its false arm ends.
+  // Separate delimiter levels keep object properties out of outer expressions.
+  ternaries() {
+    const { words: w, pairs, ends } = this;
+    const levels = [];
+    let end = w.length;
+    let colons = [];
+    for (let i = w.length - 1; i >= 0; i--) {
+      if (pairs[i] < i) {
+        levels.push({ end, colons });
+        end = i;
+        colons = [];
+      } else if (pairs[i] > i) {
+        ({ end, colons } = levels.pop());
+      } else if (w[i] === ';' || w[i] === ',') {
+        end = i;
+        colons = [];
+      } else if (w[i] === ':') {
+        colons.push({ colon: i, end });
+        end = i;
+      } else if (w[i] === '?' && colons.length && w[i - 1] !== '?' && w[i + 1] !== '?') {
+        const arm = colons.pop();
+        end = arm.end;
+        this.members.set(i + 1, { join: i, end: arm.colon });
+        this.members.set(arm.colon + 1, { join: i, end: Math.min(end, ends[arm.colon + 1]) });
+      }
+    }
+  }
+
+  switchCases(join) {
+    const { words: w, pairs } = this;
+    const open = pairs[join + 1] + 1;
+    if (w[open] !== '{') return;
+    const close = pairs[open];
+    let start = open + 1;
+    let exits = false;
+    let body = -1;
+    for (let i = start; i < close; i++) {
+      // A case's own block runs unconditionally. Keep skipping nested
+      // blocks so a conditional break cannot hide fall-through.
+      if (w[i] === '{' && w[i - 1] === ':' && i > body) {
+        body = pairs[i];
+        continue;
+      }
+      if (pairs[i] > i) {
+        i = pairs[i];
+        continue;
+      }
+      if ((w[i] === 'case' || w[i] === 'default') && w[i - 1] !== '.') {
+        if (exits) {
+          this.members.set(start, { join, end: i });
+          start = i;
+          exits = false;
+        }
+      }
+      // Only unconditional transfers split a fall-through chain.
+      if ((pairs[i - 1] === body || w[i - 1] === ';' || w[i - 1] === ':' || w[i - 1] === '}') &&
+          (w[i] === 'break' || w[i] === 'return' || w[i] === 'throw' || w[i] === 'continue')) exits = true;
+    }
+    if (start > open + 1) this.members.set(start, { join, end: close });
+  }
+
   alternatives(i) {
     const { words: w, pairs, ends } = this;
     const after = start => w[start] === '{' ? pairs[start] + 1 : ends[start];
