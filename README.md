@@ -12,6 +12,7 @@ The current checkout contains the round-7 classifier and a Codex adapter. It sup
 | [Installation](docs/INSTALLATION.md) | Claude Code and Codex hook registration, rollout, rollback |
 | [Verification](docs/VERIFICATION.md) | Commands, observed test results, direct contract check |
 | [Measurements](docs/MEASUREMENTS.md) | Historical replay and usage evidence with limits |
+| [Changelog](CHANGELOG.md) | What changed from one installed version (r1 to r23) to the next |
 
 Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PLAN-codex.md`, `CODEX-BEHAVIOUR.md`, and [the round-5 README](docs/README-round5.md). They record decisions and measurements from earlier revisions; use current code and verification results for current behavior. The detailed Codex behavior file contains local rollout identifiers (session file names, time stamps and token totals); a scan found no secrets, names, paths or command text, and the owner approved publishing it on 2026-12-20 (#46).
 
