@@ -428,6 +428,47 @@ check('hex sleep remains guarded', sh('sleep 0xffff'), 'block');
 check('PowerShell multiplier remains guarded', ps('Start-Sleep 1kb'), 'block');
 check('PowerShell type suffix remains guarded', ps('Start-Sleep 60L'), 'block');
 
+// Issue #96: waits that the first reading missed. A readiness waiter with a limit of its own
+// (wait-for-it -t N) is a pause of that length, and -t 0 never gives up. A local script file named
+// like a known waiter is that waiter. git with a low-speed time limit may wait that long, so it is
+// noted. Start-Process -Wait waits for the program it starts, so that program is read as a command.
+check('wait-for-it script with -t 60 blocks', sh('./wait-for-it.sh localhost:9999 -t 60'), 'block', 'LongPause');
+check('wait-for-it by name with -t 60 blocks', sh('wait-for-it localhost:9999 -t 60'), 'block', 'LongPause');
+check('bash runs wait-for-it.sh with -t 60', sh('bash wait-for-it.sh localhost:9999 -t 60'), 'block', 'LongPause');
+check('sh runs wait-for-it.sh in a folder, with a command after --', sh('sh ./scripts/wait-for-it.sh db:5432 -t 60 -- npm start'), 'block', 'LongPause');
+check('wait-for-it --timeout=60 blocks', sh('./wait-for-it.sh localhost:9999 --timeout=60'), 'block', 'LongPause');
+check('npx wait-for-it with -t 60 blocks', sh('npx wait-for-it localhost:9999 -t 60'), 'block', 'LongPause');
+check('wait-for-it -t 0 never gives up', sh('./wait-for-it.sh localhost:9999 -t 0'), 'block', 'PauseOfUnknownLength');
+check('wait-for-it with a short limit is a short pause', sh('./wait-for-it.sh localhost:9999 -t 10'), 'pass', 'ShortPause');
+check('a timeout around wait-for-it shortens the wait', sh('timeout 10 ./wait-for-it.sh localhost:9999 -t 60'), 'pass', 'ShortPause');
+check('wait-for-it script with no limit is noted', sh('./wait-for-it.sh localhost:9999'), 'note', 'UnknownBin');
+check('wait-for-it run by bash with no limit is noted', sh('bash wait-for-it.sh localhost:9999'), 'note', 'UnknownBin');
+check('wait-for-it by name with no limit is noted', sh('wait-for-it localhost:9999'), 'note', 'UnknownBin');
+check('wait-for-it in the background passes', sh('./wait-for-it.sh localhost:9999 -t 60', 'Bash', {run_in_background: true}), 'pass', 'BackgroundJob');
+check('bash running another script is not read as a waiter', sh('bash deploy.sh wait-for-it.sh -t 60'), 'pass');
+check('git with a low-speed time limit is noted', sh('git -c http.lowSpeedTime=30 fetch origin'), 'note', 'UnknownBin');
+check('git with a low-speed limit and time is noted', sh('git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 push origin main'), 'note', 'UnknownBin');
+check('git with the option in quotes is noted', sh('git -c "http.lowSpeedTime=30" ls-remote origin'), 'note', 'UnknownBin');
+check('git with the option in the background passes', sh('git -c http.lowSpeedTime=30 fetch origin', 'Bash', {run_in_background: true}), 'pass', 'BackgroundJob');
+noNote('plain git fetch is ordinary work', sh('git fetch origin'));
+noNote('plain git push is ordinary work', sh('git push origin main'));
+noNote('plain git ls-remote is ordinary work', sh('git ls-remote origin'));
+noNote('a commit message that names the option is data', sh('git commit -m "document http.lowSpeedTime"'));
+noNote('git config that names the option is data', sh('git config http.lowSpeedTime 30'));
+check('Start-Process ping -Wait is a ping of 60 s', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1" -Wait'), 'block', 'LongPause');
+check('Start-Process timeout -Wait is a timeout of 60 s', ps('Start-Process timeout -ArgumentList "/t 60" -Wait'), 'block', 'LongPause');
+check('Start-Process with -FilePath and a path', ps('Start-Process -FilePath "C:\\Windows\\System32\\ping.exe" -ArgumentList "-n 60 127.0.0.1" -Wait'), 'block', 'LongPause');
+check('Start-Process with the arguments as the second word', ps('Start-Process ping "-n 60 127.0.0.1" -Wait'), 'block', 'LongPause');
+check('Start-Process with an argument array', ps("Start-Process ping -ArgumentList '-n','60','127.0.0.1' -Wait"), 'block', 'LongPause');
+check('Start-Process with -Wait:$true', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1" -Wait:$true'), 'block', 'LongPause');
+check('Start-Process with an option that takes a value', ps('Start-Process ping -WindowStyle Hidden -ArgumentList "-n 60 127.0.0.1" -Wait'), 'block', 'LongPause');
+check('Start-Process cmd /c timeout -Wait', ps('Start-Process cmd -ArgumentList "/c timeout /t 60" -Wait'), 'block', 'LongPause');
+check('Start-Process powershell with a sleep -Wait', ps('Start-Process powershell -ArgumentList "-Command Start-Sleep 60" -Wait'), 'block', 'LongPause');
+check('Start-Process -Wait of a short ping is a short pause', ps('Start-Process ping -ArgumentList "-n 3 127.0.0.1" -Wait'), 'pass', 'ShortPause');
+check('Start-Process msiexec -Wait is work, not a wait', ps('Start-Process msiexec -ArgumentList "/i x.msi" -Wait'), 'pass');
+check('Start-Process ping without -Wait does not wait', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1"'), 'pass');
+check('Start-Process ping with -Wait:$false does not wait', ps('Start-Process ping -ArgumentList "-n 60 127.0.0.1" -Wait:$false'), 'pass');
+
 // Issue #21: PowerShell pipes may prefix JSON with a byte order mark.
 for (const [command, want] of [['sleep 60', 'deny'], ['sleep 45', 'deny'], ['sleep 0.001', 'allow'], ['echo sleep', 'allow']]) {
   const r = spawnSync(process.execPath, [HOOK], { input: '\ufeff' + JSON.stringify(sh(command)), encoding: 'utf8', timeout: 5000, env: { ...process.env, WAIT_GUARD_STATE_DIR: shared } });
