@@ -437,7 +437,7 @@ export class ScriptReader {
     // A race member or clock test can contain another complete one.
     // Index their contents once so each range query costs constant time.
     // An interval asks the same question of the call the script awaits.
-    if (w.some(word => js.race.includes(word) || js.clock.includes(word) || word === js.interval)) {
+    if (w.some(word => js.race.includes(word) || js.clock.includes(word) || word === js.interval || word === 'for')) {
       this.timers = new Uint32Array(w.length + 1);
       this.clocks = new Uint32Array(w.length + 1);
       this.awaits = new Uint32Array(w.length + 1);
@@ -551,7 +551,7 @@ export class ScriptReader {
       const spread = w[first] === '.' && w[first + 1] === '.' && w[first + 2] === '.';
       const [start, end] = this.initializer(spread ? first + 3 : first, last);
       if (end <= start || (members.length === 1 && list && start === first)) continue;
-      this.members.set(start, { join: i, end, awaited, mapEnd: !list || spread ? end : undefined });
+      this.members.set(start, { join: i, end, awaited });
     }
   }
 
@@ -736,7 +736,7 @@ export class ScriptReader {
 
     let times = NaN;
     let spin = true;
-    let commands;
+    let commands, collection;
     if (w[i] === 'for') {
       const close = pairs[open];
       let list, firstSemi, lastSemi;
@@ -747,6 +747,9 @@ export class ScriptReader {
           firstSemi ??= k;
           lastSemi = k;
         }
+      }
+      if (list !== undefined && firstSemi === undefined && !context.loop) {
+        collection = { id: i, pauses: [], work: false };
       }
       spin = list === undefined && (lastSemi === undefined || lastSemi + 1 === close);
       if (spin && firstSemi !== undefined) repeatIf = [firstSemi + 1, lastSemi];
@@ -833,7 +836,7 @@ export class ScriptReader {
     const poll = !busy && spin && repeatIf && this.polls(repeatIf, braced ? body + 1 : body, braced ? end - 1 : end)
       ? { text: this.text(i, end), from: this.items.length } : undefined;
     if (!busy) this.clockWait(i, end, context);
-    return { end, loop: true, count: times * context.count, commands, poll, deadline: busy ? undefined : deadline };
+    return { end, loop: true, count: times * context.count, collection: Number.isFinite(times) ? undefined : collection, commands, poll, deadline: busy ? undefined : deadline };
   }
 
   // A probe asks about something outside the script: a shell command, a
@@ -921,7 +924,11 @@ export class ScriptReader {
 
   // Close a scope. A poll with nothing else read inside it is a busy loop:
   // a pause, or any wait item but a bare mention, leaves it to the pause stations.
-  leave({ parent, poll, deadline }) {
+  leave({ parent, poll, deadline, collection }) {
+    // Account for one round of settling time on runtime collections.
+    if (collection?.work && collection.pauses.reduce((sum, p) => sum + p.ms, 0) < config.intervalMs) {
+      for (const pause of collection.pauses) pause.count = parent.count;
+    }
     if (deadline && !deadline.nested) {
       const pauses = this.items.slice(deadline.from).filter(item => item.type === 'pause');
       // The final sleep can start just before the deadline.
@@ -1201,7 +1208,7 @@ export class ScriptReader {
     const end = this.pairs[i + 1];
     // A parallel map keeps the enclosing loop count. Its own length
     // never multiplies the elapsed time.
-    if (w[i] === 'map' && end + 1 === context.mapEnd) {
+    if (w[i] === 'map') {
       if (times === 0) return { end, skip: true };
       return this.parallelMap(i, end, inputs, context);
     }
@@ -1258,7 +1265,7 @@ export class ScriptReader {
     // Cache facts for identical arguments and execution modes. Keep caller
     // edges so even a diamond of calls costs only its written edges.
     const { count, loop, awaited, promise, limit } = context;
-    const key = JSON.stringify([count, loop, !!awaited, !!promise, !!limit, ...params.values()]);
+    const key = JSON.stringify([count, loop, !!awaited, !!promise, !!limit, context.collection?.id, ...params.values()]);
     fn.cache ??= new Map();
     const cached = fn.cache.get(key);
     if (cached) {
@@ -1348,6 +1355,7 @@ export class ScriptReader {
       (pairs[open] + 1 === w.length || [';', '}'].includes(w[pairs[open] + 1]));
     const item = { type, count, loop, limit, branch, unawaited, promise: !!context.promise && !resolves, ms: Math.max(0, duration), text: this.text(i, pairs[open] + 1) };
     this.items.push(item);
+    if (type === 'pause') context.collection?.pauses.push(item);
     if (type === 'interval') this.intervals.push({ item, index: this.items.length - 1, callback });
     // Awaits inside a timer callback are not the script's own awaits.
     if (processTimer) return { end: pairs[open], branch, count, inTimer: true };
@@ -1372,8 +1380,12 @@ export class ScriptReader {
   // tells which intervals had already started. Awaits inside a timer callback
   // belong to that callback, not to the script.
   awaiting(i, context) {
-    if (!this.intervals.length || context.inTimer || !this.timers) return;
+    if (context.inTimer || !this.timers || (!this.intervals.length && !context.collection)) return;
     const call = this.awaitedCall(i);
+    if (context.collection && call && this.timers[call[0]] === this.timers[call[1]]) {
+      context.collection.work = true;
+    }
+    if (!this.intervals.length) return;
     // Awaiting anything but a call (await p, await obj.done) may await what an
     // interval settles, so no interval started before it is a heartbeat.
     if (!call) this.bareSeen = this.items.length;
@@ -1748,7 +1760,7 @@ export class ScriptReader {
         if (!groups.has(member.join)) groups.set(member.join, { parent: context.branch });
         const branch = { group: groups.get(member.join) };
         scopes.push({ end: member.end, parent: context });
-        context = { ...context, branch, awaited: context.awaited || member.awaited, mapEnd: member.mapEnd };
+        context = { ...context, branch, awaited: context.awaited || member.awaited };
       }
       const word = w[i];
       const fn = this.definitions.get(i);
@@ -1773,7 +1785,7 @@ export class ScriptReader {
       } else if (scope?.end > i) {
         // A nested loop can keep waiting after the outer clock expires.
         if (scope.loop && context.deadline) context.deadline.nested = true;
-        scopes.push({ end: scope.end, parent: context, poll: scope.poll, deadline: scope.deadline });
+        scopes.push({ end: scope.end, parent: context, collection: scope.collection, poll: scope.poll, deadline: scope.deadline });
         context = { ...context, ...scope };
       }
     }

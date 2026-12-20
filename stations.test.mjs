@@ -1454,6 +1454,39 @@ answer('issue 85: a dev server with a limit of 3 s is allowed', js('await ' + tp
     else fail(name, 'want pass and no item; got bin ' + r.bin + ' items ' + JSON.stringify(r.items) + ' stderr ' + JSON.stringify(r.err));
   };
   const timer = ms => 'setTimeout(() => {}, ' + ms + ');\n';
+  put('walk-like.cjs', `const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9333');
+  const page = browser.contexts()[0].pages()[0];
+  const queue = process.argv.slice(2);
+  const visit = async (u) => { const r = await page.goto(u); await page.waitForTimeout(1500); return r && r.status(); };
+  for (const u of queue.slice(0, 160)) { console.log(u, await visit(u)); }
+  await browser.close();
+})();`);
+  put('poll-like.cjs', `const http = require('http');
+const get = () => new Promise(r => http.get('http://127.0.0.1:3016/', res => r(res.statusCode)).on('error', () => r(0)));
+(async () => {
+  let ok = 0;
+  while (!ok) { ok = await get(); await new Promise(r => setTimeout(r, 2000)); }
+})();`);
+  const root = fixed('') + '/';
+  check('#156 REPL walker', inDir(js("const scr = '" + root + "'; await $`node ${scr+'walk-like.cjs'} https://a https://b`.cwd(scr).timeout(900000).nothrow();")), 'pass');
+  check('#156 Bash walker', inDir(sh(`cd '${root}' && node '${root}walk-like.cjs' https://a`)), 'pass', 'ShortPause');
+  check('#156 goto', js('for (const u of urls) { await page.goto(u); await page.waitForTimeout(1500); }'), 'pass', 'ShortPause');
+  check('#156 fetch', js('for (const u of urls) { const r = await fetch(u); out.push(r.status); await sleep(1000); }'), 'pass', 'ShortPause');
+  check('#156 poll', js('let ok = false; while (!ok) { ok = (await $`curl -s localhost:3016`.nothrow()).exitCode === 0; await sleep(2000); }'), 'block', 'PauseInLoop');
+  check('#156 Bash poll', inDir(sh(`cd '${root}' && node '${root}poll-like.cjs'`)), 'block', 'PauseInLoop');
+  check('#156 pause', js('for (const x of items) { await sleep(5000); }'), 'block', 'PauseInLoop');
+  check('#156 map async callback', js('urls.map(async u => { await fetch(u); await sleep(1000); });'), 'pass', 'ShortPause');
+  check('#156 map kept then Promise.all', js('const ps = urls.map(async u => { await fetch(u); await sleep(1000); });\nawait Promise.all(ps);'), 'pass', 'ShortPause');
+  check('#156 pause-only helper', js('async function pause() { await sleep(1000); }\nfor (const x of items) { await pause(); }'), 'block', 'PauseInLoop');
+  check('#156 work helper', js('async function visit(u) { await page.goto(u); await sleep(1000); }\nfor (const u of urls) { await visit(u); }'), 'pass', 'ShortPause');
+  check('#156 map long pause', js('await Promise.all(urls.map(async u => { await sleep(60000); }));'), 'block', 'LongPause');
+  check('#156 counted', js('for (let i = 0; i < 30; i++) { await $`curl -s localhost:3016`.nothrow(); await sleep(2000); }'), 'block', 'PauseInLoop');
+  check('#156 only short pauses', js('for (const x of items) { await sleep(1000); }'), 'block', 'PauseInLoop');
+  check('#156 combined threshold', js('for (const x of items) { await fetch(x); await sleep(3000); await sleep(2000); }'), 'block', 'PauseInLoop');
+  check('#156 async', js('for await (const x of items) { await fetch(x); await sleep(4999); }'), 'pass', 'ShortPause');
+  check('#156 keys', js('for (const x in items) { await fetch(x); await sleep(1000); }'), 'pass', 'ShortPause');
   const s60 = put('s60.sh', 'sleep 60\n');
   const s20 = put('s20.sh', 'sleep 20\n');
   const s2 = put('s2.sh', 'sleep 2\n');
