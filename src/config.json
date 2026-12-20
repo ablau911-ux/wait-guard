@@ -53,15 +53,15 @@
   },
   "doors": {
     "mcp__context-mode__ctx_execute": {
-      "field": "code",
+      "field": "code", "deadlineMs": "timeoutMs",
       "language": "language",
       "defaultReader": "shell",
       "readers": {
         "shell": { "kind": "shell" },
         "powershell": { "kind": "shell", "powershell": true },
         "python": { "kind": "inline", "interpreter": "python" },
-        "javascript": { "kind": "script" },
-        "typescript": { "kind": "script" }
+        "javascript": { "kind": "inline", "interpreter": "node" },
+        "typescript": { "kind": "inline", "interpreter": "node" }
       },
       "background": { "background": true }
     },
