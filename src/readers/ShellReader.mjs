@@ -2,6 +2,8 @@ import { config } from '../HookEvent.mjs';
 import { EndlessFollow } from '../stations/EndlessFollow.mjs';
 import { Net } from '../Net.mjs';
 import { NumberReader } from './NumberReader.mjs';
+import { ScriptFile } from './ScriptFile.mjs';
+import { ScriptReader } from './ScriptReader.mjs';
 
 const { shell, waitMs } = config;
 const net = new Net();
@@ -405,9 +407,12 @@ export class ShellReader {
     this.backgrounds = new Map();
     this.joined = new Map();
     this.remaining = config.maxExpansionChars;
+    this.cwd = process.cwd();
   }
 
-  read(source, context = {}, tool, { powershell, argv, interpreter } = {}) {
+  read(source, context = {}, tool, { powershell, argv, interpreter, raw } = {}) {
+    // A relative script path starts where the tool call started.
+    if (typeof raw?.cwd === 'string' && raw.cwd) this.cwd = raw.cwd;
     context = { count: 1, loop: false, ...context, powershell: powershell ?? tool === config.powerShellTool,
       ampersand: !tool || config.backgroundTools.includes(tool) };
     try {
@@ -432,8 +437,11 @@ export class ShellReader {
         const item = this.items[i];
         until = Math.max(until, this.backgrounds.get(i) ?? 0);
         job = this.joined.get(i) ?? job;
-        if (i < until) item.background = true;
-        else if (job && i < job.end && item.branch === job.group.parent) item.branch = job;
+        if (i < until) {
+          item.background = true;
+          // Items read from a script file use the shell stations when a job runs them.
+          item.shell = true;
+        } else if (job && i < job.end && item.branch === job.group.parent) item.branch = job;
       }
     }
     if (!this.items.length && this.data) {
@@ -445,6 +453,40 @@ export class ShellReader {
   unread(source, context) {
     if (!net.catch(source, true).length) return;
     this.items.push({ ...context, text: source.slice(0, config.previewChars), shell: true, type: 'unknown' });
+  }
+
+  // A command that runs a local file is judged like the same text typed in its
+  // place. True when a file was read; false leaves the command as it was.
+  script(kind, args, context, depth, fact) {
+    const nested = { ...context, powershell: false, ampersand: true };
+    const read = kind === 'python' ? text => this.spend(text, context) && this.inline(text, fact, shell.python) :
+      kind === 'node' ? text => this.spend(text, context) && this.nodeFile(text, context) :
+      text => this.scan(text, nested, depth + 1);
+    return ScriptFile.judge(kind, args, this.cwd, read);
+  }
+
+  // File text that is read again costs expansion budget, as a nested shell does.
+  spend(text, context) {
+    if (text.length > this.remaining) {
+      this.unread(text, context);
+      return false;
+    }
+    this.remaining -= text.length;
+    return true;
+  }
+
+  // A Node file runs as a process, which waits for its timers at exit. Its
+  // facts are the ones the script reader gives, repeated as often as the
+  // command that runs the file.
+  nodeFile(text, context) {
+    for (const item of new ScriptReader().read(text, { processTimers: true })) {
+      if (typeof item.count === 'number') {
+        item.count *= context.count;
+        item.loop ||= context.loop;
+        item.branch ??= context.branch;
+      }
+      this.items.push(item);
+    }
   }
 
   scan(source, context, depth) {
@@ -700,7 +742,8 @@ export class ShellReader {
           this.command(args.slice(file), quotes.slice(i + file), [], { ...context, powershell, ampersand: true }, depth + 1);
         }
       }
-      if (!script && hasPause(args.join(' '))) this.unread(text, context);
+      const judged = !script && flag < 0 && posix && this.script('shell', args, context, depth, fact);
+      if (!judged && !script && hasPause(args.join(' '))) this.unread(text, context);
       this.scan(script, { ...context, powershell, ampersand: name !== shell.cmd }, depth + 1);
     } else if (inline) {
       const codeFlags = shell.interpreters[interpreter];
@@ -710,7 +753,11 @@ export class ShellReader {
         this.inline(code, { ...fact, text: flag >= 0 ? text : code }, interpreter);
         this.data ||= net.catch(code).length > 0;
         if (neverEndingCode(interpreter, code)) this.follow(fact, name, args);
+      } else if (flag < 0) {
+        this.script(interpreter, args, context, depth, fact);
       }
+    } else if (name === shell.make && this.script('make', args, context, depth, fact)) {
+      // The recipe of the named target was judged in its place.
     } else if (context.powershell && processWait.test(name)) {
       this.items.push({ ...fact, type: 'pause', ms: this.duration(args[0]?.slice(1, -1), 'ms') });
     } else if (dotnetPause.test(name)) {

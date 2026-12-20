@@ -8,6 +8,7 @@
   "unknownBytes": 1048576,
   "maxHelperSteps": 180000,
   "maxLoopSteps": 100000,
+  "scriptFileMaxBytes": 65536,
   "pollTool": "Poll",
   "scriptTool": "REPL",
   "pollSources": ["mcp__serena__", "mcp__gitea__"],
@@ -86,6 +87,8 @@
   "shapes": {
     "busy-loop": "\\b(?:while|until|for|do|foreach)\\b",
     "promise": "\\bnew\\s+promise\\s*\\(|\\bpromise\\s*\\.\\s*(?:any|race)\\s*\\(",
+    "script file": "(?<![\\w.-])(?:bash|sh|zsh|dash|ksh|node\\d*|python[\\d.]*)(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?[^\\s;&|]*\\.(?:sh|bash|js|mjs|cjs|py)(?![\\w.])",
+    "makefile": "(?<![\\w.-])make(?:\\.exe)?\\s+(?:[^\\s;&|]+\\s+){0,8}?(?:-f|--file|--makefile)\\s+[^\\s;&|]",
     "shell expression": "\\$\\s*\\(\\s*['\"\u0060][^'\"\u0060]*['\"\u0060]\\s*\\+",
     "listener": "(?<![\\w-])(?:nc|ncat|netcat)(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z0-9]*l[a-z0-9]*|--listen)(?![\\w-])",
     "curl limit": "(?<![\\w-])curl(?:\\.exe)?\\s(?:[^;&|\\n]{0,200}\\s)?(?:-[a-z]*m|--max-time)(?![a-z-])",
@@ -215,6 +218,13 @@
     "powershell": ["powershell", "pwsh"],
     "interpreters": { "python": ["-c"], "node": ["-e", "--eval", "-p", "--print"], "perl": ["-e"], "ruby": ["-e"], "php": ["-r"] },
     "flagAliases": { "--eval": "-e" },
+    "make": "make",
+    "scriptFiles": {
+      "shell": { "skip": ["-n"] },
+      "node": { "extensions": [".js", ".mjs", ".cjs"], "skip": ["--check", "-c"] },
+      "python": { "extensions": [".py"] },
+      "make": { "flags": ["-f", "--file", "--makefile"], "skip": ["-n", "--dry-run", "--just-print", "--recon", "-C", "--directory"] }
+    },
     "loop": ["while", "until", "for", "foreach"],
     "pipelineLoop": ["foreach-object", "%", "foreach"],
     "prefix": ["if", "then", "else", "elif"],
