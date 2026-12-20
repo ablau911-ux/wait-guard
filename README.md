@@ -13,7 +13,7 @@ The current checkout contains the round-7 classifier and a Codex adapter. It sup
 | [Verification](docs/VERIFICATION.md) | Commands, observed test results, direct contract check |
 | [Measurements](docs/MEASUREMENTS.md) | Historical replay and usage evidence with limits |
 
-Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PLAN-codex.md`, `CODEX-BEHAVIOUR.md`, and [the round-5 README](docs/README-round5.md). They record decisions and measurements from earlier revisions; use current code and verification results for current behavior. The detailed Codex behavior file contains local rollout identifiers. Keep the repository private unless the owner reviews that data for wider publication.
+Historical development records remain in `PLAN-round6.md`, `PLAN-round7.md`, `PLAN-codex.md`, `CODEX-BEHAVIOUR.md`, and [the round-5 README](docs/README-round5.md). They record decisions and measurements from earlier revisions; use current code and verification results for current behavior. The detailed Codex behavior file contains local rollout identifiers (session file names, time stamps and token totals); a scan found no secrets, names, paths or command text, and the owner approved publishing it on 2026-12-20 (#46).
 
 ## Current verification, 2026-12-19
 
@@ -41,4 +41,4 @@ Expected response: JSON with `hookSpecificOutput.permissionDecision` set to `den
 
 The default foreground pause threshold is 30 seconds. The interval threshold is 5 seconds. The hook does not parse every language or dynamically generated command. Unsupported shapes can pass. Codex does not issue a new pre-hook for `write_stdin` result collection, so repeated collection is outside this adapter's reach. The hook should guide agents toward completion events or a board listener; it does not replace application-level job orchestration.
 
-No license file is present. Do not assume permission to reuse or redistribute this repository beyond what the owner grants.
+Released under the MIT License. See [LICENSE](LICENSE).
