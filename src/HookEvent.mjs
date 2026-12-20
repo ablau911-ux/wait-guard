@@ -16,6 +16,9 @@ export class HookEvent {
     this.kind = tool_name === config.scriptTool && config.endEvents.includes(this.hook) ? 'script-end' : 'other';
     this.text = '';
     this.background = false;
+    this.jobKey = '';
+    // Codex keeps no call log, so it cannot tell a running job from a finished one.
+    this.stateless = process.argv.includes('--codex');
     if (this.hook === 'PreToolUse') this.readInput();
     const clock = process.env.WAIT_GUARD_NOW;
     this.now = clock?.trim() && Number.isFinite(Number(clock)) ? Number(clock) : Date.now();
@@ -44,6 +47,14 @@ export class HookEvent {
   }
 
   door(rule, input) {
+    // A status read of a named durable job is a Poll of that job. ScriptLog.job keeps the job's record.
+    // A status read that names no job is no Poll.
+    const { job } = rule;
+    if (!this.stateless && job && input[job.operation] === job.poll && typeof input[job.id] === 'string' && input[job.id]) {
+      this.kind = 'poll';
+      this.jobKey = ScriptLog.jobKey(this.tool, input[job.id]);
+      return;
+    }
     if (Object.entries(rule.ignore ?? {}).some(([key, values]) => values.includes(input[key]))) return;
     this.background = Object.entries(rule.background ?? {}).some(([key, value]) => input[key] === value);
     let reader = rule;
@@ -113,7 +124,8 @@ export class ScriptLog {
     const trackedTool = typeof event.tool === 'string' &&
       config.pollSources.some(prefix => event.tool.startsWith(prefix));
     const collected = event.tool === config.pollTool && event.hook === 'PostToolUse';
-    if (event.tool !== config.scriptTool && !trackedTool && !collected) return;
+    const job = ScriptLog.job(event);
+    if (event.tool !== config.scriptTool && !trackedTool && !collected && !job) return;
     const phase = event.hook === 'PreToolUse' ? 'start' :
       config.endEvents.includes(event.hook) ? 'end' : undefined;
     if (!phase) return;
@@ -121,7 +133,9 @@ export class ScriptLog {
     const id = JsonId.encode(event.raw.tool_use_id);
     const { tool_response: response } = event.raw;
     const rows = [];
-    if (collected) {
+    if (job) {
+      rows.push(...job);
+    } else if (collected) {
       // A Poll delivers the scripts its result reports as settled, and nothing else.
       rows.push([config.records['poll-end'], id, event.now]);
       for (const number of ScriptLog.settled(response)) rows.push([config.records.settle, number, event.now]);
@@ -146,6 +160,45 @@ export class ScriptLog {
     if (!path) return;
     mkdirSync(event.dir, { recursive: true });
     appendFileSync(path, Buffer.from(records.map(record => '\n' + JSON.stringify(record)).join('')));
+  }
+
+  // The key of a durable job's record in the call log.
+  static jobKey(tool, id) {
+    return tool + ':' + id;
+  }
+
+  // The rows a durable shell job call leaves, or undefined. The reply that starts a job writes its start row.
+  // A status reply that shows the job ended writes its end row, and that reply is its delivery. A reply that
+  // says nothing about the job's end writes nothing. Only a status read of the named job sees these rows.
+  static job(event) {
+    const rule = Object.hasOwn(config.doors, event.tool) ? config.doors[event.tool].job : undefined;
+    if (!rule || event.hook !== 'PostToolUse') return;
+    const input = event.raw.tool_input;
+    const operation = input?.[rule.operation] ?? rule.default;
+    const starts = rule.starts.includes(operation);
+    if (!starts && operation !== rule.poll) return;
+    const reply = ScriptLog.record(event.raw.tool_response, operation, rule);
+    const id = reply?.id ?? input[rule.id];
+    if (typeof id !== 'string' || !id) return;
+    const ended = rule.ended.includes(reply?.state);
+    if (starts !== ended) return [[config.records[starts ? 'job-start' : 'job-end'], ScriptLog.jobKey(event.tool, id), event.now]];
+  }
+
+  // The id and state of the record a reply describes: <operation>.<record> in its JSON text.
+  static record(response, operation, rule) {
+    const candidates = [response];
+    for (const text of ScriptLog.strings(response)) {
+      if (!/^\s*\{/.test(text)) continue;
+      try {
+        candidates.push(JSON.parse(text));
+      } catch {
+        // Plain text, such as an error message, describes no job.
+      }
+    }
+    for (const candidate of candidates) {
+      const record = candidate?.[operation]?.[rule.record];
+      if (record && typeof record === 'object') return { id: record[rule.id], state: record[rule.state] };
+    }
   }
 
   // Every string inside a tool response, whatever its JSON shape.
@@ -199,5 +252,7 @@ export class ScriptLog {
     if (kind === config.records['script-end']) return { start: false, id, at };
     if (kind === config.records['tool-start']) return { start: true, id, at, tool: true };
     if (kind === config.records['tool-end']) return { start: false, id, at, tool: true };
+    if (kind === config.records['job-start']) return { start: true, id, at, job: true };
+    if (kind === config.records['job-end']) return { start: false, id, at, job: true };
   }
 }

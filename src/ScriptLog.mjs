@@ -6,6 +6,7 @@ export class ScriptHistory {
     // Day before first, then today, read as one stream: a script started before
     // midnight is still open after it. Older day logs are never opened.
     this.paths = [event.logPath(1), event.logPath(0)];
+    this.jobKey = event.jobKey;
   }
 
   static load(path) {
@@ -18,7 +19,7 @@ export class ScriptHistory {
   }
 
   read() {
-    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity };
+    const state = { open: new Map(), lastStart: -Infinity, lastToolEnd: -Infinity, undelivered: -Infinity, job: Boolean(this.jobKey), ended: false };
     let lastCollect = -Infinity;
     let lastSettled = -Infinity;
     // An async script is dispatched under one id and settled under its eval number.
@@ -40,7 +41,13 @@ export class ScriptHistory {
         continue;
       }
       if (!row) continue;
-      const { start, id, at, tool, collect, dispatch } = row;
+      const { start, id, at, tool, collect, dispatch, job } = row;
+      // A status read of a durable job judges that job's rows alone, and a Poll sees none. The job has ended
+      // when its last row is an end: that status reply was its delivery.
+      if (job || this.jobKey) {
+        if (job && id === this.jobKey) state.ended = !start;
+        continue;
+      }
       if (collect) {
         lastCollect = Math.max(lastCollect, at);
         continue;

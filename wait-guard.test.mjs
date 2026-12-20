@@ -124,6 +124,9 @@ const cases = [
 
 const A = (o, agent_id) => Object.assign(o, {agent_id});
 const SS = (tool, command, sid, bg) => Object.assign(S(tool, command, bg), {session_id: sid});
+// Synapse durable jobs (issue #35): a status read is a Poll of the job it names. Reply shape read from real Synapse sessions.
+const JC = (op, sid, hook, extra, id) => Object.assign({hook_event_name: hook || 'PreToolUse', tool_name: 'mcp__synapse__shell', session_id: sid, tool_use_id: op + sid, tool_input: Object.assign({operation: op, job_id: id || 'j1'}, op === 'start' ? {command: 'sleep', args: ['300']} : {})}, extra);
+const JR = (op, sid, status, id) => JC(op, sid, 'PostToolUse', {tool_response: JSON.stringify({operation: op, [op]: {job: {job_id: id || 'j1', status}}})}, id);
 const sequences = [
   ['Poll with nothing before it', [[P('q1'), T0, 'deny']]],
   ['REPL then the Poll that waits for it', [[R('log(1)', 'q2', 'a'), T0, 'allow'], [P('q2'), T0 + 500, 'allow']]],
@@ -171,6 +174,14 @@ const sequences = [
   ['MCP result cannot cross transcript identity', [[Object.assign(M('mcp__serena__find_symbol', 'edge6', 'a'), {transcript_path: 'first'}), T0, 'allow'], [Object.assign(P('edge6'), {transcript_path: 'second'}), T0 + 100, 'deny']]],
   ['a stale MCP start cannot hold Poll open beyond 15 minutes (issue #34: was 2 hours)', [[M('mcp__gitea__get_issue', 'edge7', 'a'), T0, 'allow'], [P('edge7'), T0 + MAX + 1, 'deny']]],
   ['an MCP call without a session ID cannot open Poll', [[M('mcp__serena__find_symbol', '', 'a'), T0, 'allow'], [P('edge8'), T0 + 100, 'deny']]],
+  // Issue #35: a status read of a Synapse durable job is a Poll of the job it names. It is a wait only after this caller received
+  // that job's end. A job this caller has no record of passes (fail open).
+  ['synapse job: start, then status', [[JC('start', 'sj1'), T0, 'allow'], [JR('start', 'sj1', 'running'), T0 + 200, 'allow'], [JC('status', 'sj1'), T0 + 10000, 'allow']]],
+  ['synapse job: three status reads while it runs', [[JC('start', 'sj2'), T0, 'allow'], [JR('start', 'sj2', 'running'), T0 + 200, 'allow'], [JC('status', 'sj2'), T0 + 10000, 'allow'], [JR('status', 'sj2', 'running'), T0 + 10100, 'allow'], [JC('status', 'sj2'), T0 + 20000, 'allow'], [JR('status', 'sj2', 'running'), T0 + 20100, 'allow'], [JC('status', 'sj2'), T0 + 30000, 'allow']]],
+  ['synapse job: a status read after the finished reply is a wait', [[JC('start', 'sj3'), T0, 'allow'], [JR('start', 'sj3', 'running'), T0 + 200, 'allow'], [JC('status', 'sj3'), T0 + 10000, 'allow'], [JR('status', 'sj3', 'ok'), T0 + 10100, 'allow'], [JC('status', 'sj3'), T0 + 20000, 'deny']]],
+  ['synapse job: a status read of an unknown job passes (fail open)', [[JC('status', 'sj4'), T0, 'allow']]],
+  ["synapse job: another caller's job is unknown to it, and passes until that caller saw it end", [[JC('start', 'sj5'), T0, 'allow'], [JR('start', 'sj5', 'running'), T0 + 200, 'allow'], [JC('status', 'sj5-other'), T0 + 10000, 'allow'], [JR('status', 'sj5-other', 'ok'), T0 + 10100, 'allow'], [JC('status', 'sj5-other'), T0 + 20000, 'deny'], [JC('status', 'sj5'), T0 + 20100, 'allow']]],
+  ['synapse job: job A ended, job B running: a status read of A is a wait and of B is allowed', [[JC('start', 'sj6', 0, 0, 'jA'), T0, 'allow'], [JR('start', 'sj6', 'running', 'jA'), T0 + 200, 'allow'], [JC('start', 'sj6', 0, 0, 'jB'), T0 + 300, 'allow'], [JR('start', 'sj6', 'running', 'jB'), T0 + 400, 'allow'], [JR('status', 'sj6', 'ok', 'jA'), T0 + 10000, 'allow'], [JC('status', 'sj6', 0, 0, 'jA'), T0 + 10100, 'deny'], [JC('status', 'sj6', 0, 0, 'jB'), T0 + 10200, 'allow']]],
   ['PostToolUse of another tool changes nothing', [[{hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'q34', tool_input: {command: 'ls'}, tool_response: 'x'}, T0, 'allow'], [P('q34'), T0 + 500, 'deny']]],
   // Issue 83 (2026-12-19): pauses split over several calls of one caller add up while the calls follow each other (15 s at most between one pause's end and the next call).
   ['3 REPL sleep(25000) calls back to back: the second already reaches 30 s', [[R('await sleep(25000)', 'p1', 'a'), T0, 'allow'], [R('await sleep(25000)', 'p1', 'b'), T0, 'deny'], [R('await sleep(25000)', 'p1', 'c'), T0, 'deny']]],
