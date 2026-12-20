@@ -52,6 +52,16 @@ function isLocalFile(path) {
   return /[\\/]/.test(path) && !absolutePath.test(path);
 }
 
+// A loop body that only tests or asks does no work, also with a PowerShell
+// name set in front of the command, as in: $found = Test-Path x
+const idle = [...shell.tests, ...shell.checks];
+function isIdle(words) {
+  const [first, equals, value] = words;
+  const glued = /^\$\w+=(.+)$/s.exec(first)?.[1];
+  const head = glued ?? (/^\$\w+$/.test(first) && equals === '=' ? value : first);
+  return idle.includes(head?.toLowerCase());
+}
+
 function rangeLength(first, last, step) {
   const stride = (Math.abs(Number(step)) || 1) * (first <= last ? 1 : -1);
   return Math.max(0, Math.floor((last - first) / stride) + 1);
@@ -433,7 +443,7 @@ export class ShellReader {
       } else if (head === 'done') words = [];
 
       const frame = stack.at(-1);
-      if (frame && !loop && words.length && !shell.tests.includes(words[0].toLowerCase())) frame.empty = false;
+      if (frame && !loop && words.length && !isIdle(words)) frame.empty = false;
       const background = end === '&' && context.ampersand;
       for (const sub of subs) this.scan(sub, current, depth + 1);
       for (const doc of docs) {

@@ -308,6 +308,40 @@ check('PauseInLoop: a deadline loop that awaits work and sleeps 1 s each round',
 check('ShortPause: 20 rounds of work and a 1 s pause is 20 s', js('for (let i = 0; i < 20; i++) { await work(); await sleep(1000); }'), 'pass', 'ShortPause');
 check('a counted loop to a million is not a busy wait', js('let n = 0; for (let i = 0; i < 1e6; i++) { n++ }'), 'pass');
 
+// ---- BusyLoop also judges a poll (issue #81, 2026-12-20): a loop with no counter and no pause that only probes (a shell call, fetch, a file test, Test-Path, Get-Process) and leaves on what the probe returned
+check('BusyLoop: pagination advances the probe cursor', js('while (true) { const page = await fetch(url + cursor); if (!page.next) break; cursor = page.next }'), 'pass');
+const healthz = tpl('curl -s http://localhost:3016/api/healthz');
+check('BusyLoop: REPL while true, a curl and an exit on its output', js("while(true){const r=await " + healthz + ".nothrow(); if(r.stdout==='never')break}"), 'block', 'BusyLoop');
+check('BusyLoop: REPL labelled endless for with a shell call and no exit', js('outer: for(;;){ await ' + tpl('git status') + '; }'), 'block', 'BusyLoop');
+check('BusyLoop: PowerShell do until on a name set by Test-Path', ps('do { $r = Test-Path C:/nope } until ($r)'), 'block', 'BusyLoop');
+check('BusyLoop: PowerShell while true with only Get-Process', ps('while ($true) { $p = Get-Process node }'), 'block', 'BusyLoop');
+check('BusyLoop: REPL do while on the result the body read', js('do { r = await ' + tpl('curl -s localhost:3000') + ' } while (r.exitCode !== 0)'), 'block', 'BusyLoop');
+check('BusyLoop: REPL while true that only tests a file', js("while (true) { if (await file('done.txt').exists()) break }"), 'block', 'BusyLoop');
+check('BusyLoop: REPL while true with fetch and an exit on its status', js("while (true) { const r = await fetch('http://localhost:3000/health'); if (r.ok) break }"), 'block', 'BusyLoop');
+check('BusyLoop: REPL while on a name set from the probe result', js('let ok = false; while (!ok) { const r = await ' + healthz + '.nothrow(); ok = r.exitCode === 0 }'), 'block', 'BusyLoop');
+// A bounded loop of work is work, not a poll: it ends by itself (decision on r31, 2026-12-20).
+check('BusyLoop: not a bounded count of 1000 real calls, that is work', js('for (let i = 0; i < 1000; i++) await ' + healthz), 'pass');
+check('BusyLoop: not a for-of over files that builds each', js('for (const f of files) await build(f)'), 'pass');
+check('BusyLoop: not a while on a queue that works through it', js('while (queue.length) await work(queue.shift())'), 'pass');
+check('BusyLoop: not a retry that counts its tries', js("for (;;) { const r = await " + healthz + ".nothrow(); if (r.exitCode === 0 || ++tries > 5) break }"), 'pass');
+check('BusyLoop: not a loop that handles each answer it gets', js("while (true) { const r = await fetch(url); const job = await r.json(); await handle(job) }"), 'pass');
+check('BusyLoop: not a try block that handles what it fetched', js("while (true) { try { const r = await fetch(url); await handle(await r.json()) } catch (e) {} }"), 'pass');
+check('BusyLoop: not a PowerShell for that counts', ps('for ($i = 0; $i -lt 10; $i++) { Test-Path C:/nope }'), 'pass');
+check('BusyLoop: not a PowerShell do until that counts', ps('do { $r = Test-Path C:/nope; $n++ } until ($r -or $n -gt 5)'), 'pass');
+// A poll with a pause keeps the answer of the pause stations: BusyLoop must not judge it too.
+function notJudgedBy(name, event, station) {
+  const r = explain(event);
+  if ((r.items || []).some(i => i.station === station)) return fail(name, station + ' judged it too');
+  passed++;
+}
+const pollWithPause = js("while(true){ const r = await " + tpl('npm test') + "; if (r.exitCode===0) break; await sleep(5000) }");
+check('PauseInLoop: a REPL poll with a pause stays with the pause station', pollWithPause, 'block', 'PauseInLoop');
+notJudgedBy('BusyLoop: not asked about a REPL poll that pauses', pollWithPause, 'BusyLoop');
+const psPollWithPause = ps('do { $r = Test-Path C:/nope; Start-Sleep 2 } until ($r)');
+check('PauseInLoop: a PowerShell poll with a pause stays with the pause station', psPollWithPause, 'block', 'PauseInLoop');
+notJudgedBy('BusyLoop: not asked about a PowerShell poll that pauses', psPollWithPause, 'BusyLoop');
+check('BusyLoop: control, the shell form of the same poll', sh('until curl -sf http://localhost:3016/x; do :; done'), 'block', 'BusyLoop');
+
 // ---- found by the review of the build (2026-12-18 17:10 IST): each input below gave the wrong answer or took too long (plan section 5b)
 const rv = newDir(), LIMIT = 2000;
 // The real answer of the hook, not --explain: deny or allow, a clean contract, and the time it took.
