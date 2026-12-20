@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { config, ScriptLog } from './HookEvent.mjs';
 
-const fingerprint = command => createHash('sha256').update(command).digest('hex').slice(0, config.hashChars);
-
-// [PAUSE, start, ms, optional announced steps]. A zero duration records one consumed step.
+// [PAUSE, start, ms, optional [ms per run, count] pairs].
+// A zero duration records one consumed step by its rounded pause in ms.
 // The rows share the caller's day logs with the script rows; ScriptHistory
 // skips them because the second field is a time, not an id.
 // Pauses split over several calls add up while each call starts within
@@ -15,7 +13,7 @@ export class PauseLog {
   }
 
   // The chain that runs into a call starting now: { ms, calls }.
-  earlier() {
+  earlier(total) {
     let start = this.event.now;
     const chain = { ms: 0, calls: 0 };
     const rows = this.tail();
@@ -23,7 +21,7 @@ export class PauseLog {
     // Scoped callers keep separate pause totals but share the session's turn boundary.
     const reset = session === this.event ? undefined :
       new PauseLog(session).tail().findLast(row => row.reset);
-    const key = this.event.kind === 'shell' && this.event.text ? fingerprint(this.event.text) : undefined;
+    const key = this.event.kind === 'shell' ? Math.round(total) : undefined;
     let consumed = 0;
     let chained = true;
     for (let k = rows.length - 1; k >= 0; k--) {
@@ -53,7 +51,7 @@ export class PauseLog {
   append(ms, steps, used) {
     const row = [config.records.pause, this.event.now, used ? 0 : ms];
     if (used) row.push(used);
-    else if (steps?.size) row.push(Array.from(steps, step => [fingerprint(step.command), step.count ?? 1]));
+    else if (steps?.size) row.push(Array.from(steps, step => [step.ms, step.count ?? 1]));
     ScriptLog.write(this.event, row);
   }
 
@@ -99,7 +97,7 @@ export class PauseLog {
     if (!Array.isArray(row) || !Number.isFinite(row[1])) return;
     const [, at, ms, steps] = row;
     if (row.length === config.recordFields + 1 && row[0] === config.records.pause) {
-      if (ms === 0 && typeof steps === 'string') return { at, ms, steps };
+      if (ms === 0 && Number.isSafeInteger(steps) && steps > 0) return { at, ms, steps };
       if (Number.isFinite(ms) && ms > 0 && Array.isArray(steps) &&
           steps.every(s => Array.isArray(s) && Number.isSafeInteger(s[1]) && s[1] > 0)) return { at, ms, steps };
     }
