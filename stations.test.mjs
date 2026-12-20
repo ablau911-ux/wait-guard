@@ -261,6 +261,18 @@ check('issue #8: Bash process timer unchanged', sh('node -e "setTimeout(run, 600
 check('LongInterval: 10 s', js('setInterval(check, 10000)'), 'block', 'LongInterval');
 check('LongInterval: 1e4', js('setInterval(check, 1e4)'), 'block', 'LongInterval');
 
+// Fixed clock deadlines (#130, #132).
+check('deadline plus final sleep totals 49 s', js('const d = Date.now() + 29000; while (Date.now() < d) { await sleep(20000); }'), 'block', 'PauseInLoop');
+check('deadline plus final sleep totals 31 s', js('const d = Date.now() + 25000; while (Date.now() < d) { await sleep(6000); }'), 'block', 'PauseInLoop');
+check('deadline plus final sleep totals 29 s', js('const d = Date.now() + 25000; while (Date.now() < d) { await sleep(4000); }'), 'pass', 'ShortPause');
+check('deadline with a file probe', js("const deadline = Date.now() + 20000; while (Date.now() < deadline) { if (await file('x').exists()) break; await sleep(500); }"), 'pass', 'ShortPause');
+check('elapsed time limits repeated sleeps', js('const t0 = Date.now(); while (Date.now() - t0 < 20000) { await sleep(500); }'), 'pass', 'ShortPause');
+check('short empty clock spin', js('const t = Date.now() + 2000; while (Date.now() < t) {}'), 'pass', 'ShortPause');
+check('long deadline with sleeps', js('const deadline = Date.now() + 60000; while (Date.now() < deadline) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('long empty clock spin', js('const t = Date.now() + 40000; while (Date.now() < t) {}'), 'block', 'BusyLoop');
+check('external deadline', js('while (Date.now() < deadline) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('extended deadline', js('let d = Date.now() + 20000; d += 60000; while (Date.now() < d) { await sleep(500); }'), 'block', 'PauseInLoop');
+check('performance deadline in do while', js('let t = performance.now() + 2000; do { await sleep(500); } while (performance.now() < t);'), 'pass', 'ShortPause');
 check('BusyLoop: while on the clock', js('const end = Date.now() + 60000; while (Date.now() < end) {}'), 'block', 'BusyLoop');
 
 check('PauseInLoop: while not up', js('let up = false; while (!up) { up = await check(); await sleep(8000); }'), 'block', 'PauseInLoop');

@@ -318,6 +318,7 @@ export class ScriptReader {
   collect() {
     const { words: w, pairs, ends } = this;
     const assigned = new Set();
+    this.updated = new Set();
     const parallel = [];
     const bodies = [];
     this.initializers = new Map();
@@ -367,6 +368,8 @@ export class ScriptReader {
       }
       if (w[i] === 'await') this.awaited.add(w[i + 1]);
       if (w[i] === '++' || w[i] === '--' || w[i] === '+=' || w[i] === '-=') {
+        this.updated.add(w[i - 1]);
+        if (w[i] === '++' || w[i] === '--') this.updated.add(w[i + 1]);
         this.constants.delete(w[i - 1]);
         if (w[i] === '++' || w[i] === '--') this.constants.delete(w[i + 1]);
       }
@@ -375,6 +378,7 @@ export class ScriptReader {
         if (fn) bodies.push(fn);
       }
       if (w[i] !== '=') continue;
+      if (/^[*/%&|^<>]$/.test(w[i - 1])) this.updated.add(w[i - 2]);
       const name = w[i - 1];
       if (name === '}' && js.globals.includes(w[i + 1])) {
         for (const [a, b] of this.parts(pairs[i - 1])) {
@@ -617,6 +621,24 @@ export class ScriptReader {
     return count;
   }
 
+  // Only a fixed earlier reading of the same clock bounds a live reading.
+  clockBound([a, b], values) {
+    const w = this.words;
+    if (!this.clockRead(a)) return;
+    const elapsed = w[a + 5] === '-';
+    const name = w[a + 6];
+    const init = this.initializers.get(name);
+    if (!init || this.updated.has(name)) return;
+    const [start, end] = init;
+    if (end > a || !js.declarations.includes(w[start - 3]) ||
+        w[start] !== w[a] || !this.clockRead(start)) return;
+    if (elapsed) {
+      if (end !== start + 5 || w[a + 7] !== '<' || b !== a + 9) return;
+    } else if (w[a + 5] !== '<' || b !== a + 7 || w[start + 5] !== '+' || end !== start + 7) return;
+    const ms = this.remaining(a, b, values);
+    if (Number.isFinite(ms)) return ms;
+  }
+
   loop(i, context) {
     const { words: w, pairs, ends } = this;
     const isDo = w[i] === 'do';
@@ -713,13 +735,18 @@ export class ScriptReader {
         this.clocks[pairs[condition]] > this.clocks[condition];
     }
     const busy = spin && (empty || clock);
-    if (busy) this.items.push({ type: 'busy', text: this.text(i, end) });
+    const ms = repeatIf ? this.clockBound(repeatIf, context.values) : undefined;
+    const deadline = ms === undefined ? undefined : { ms, from: this.items.length };
+    if (busy && empty && ms < config.waitMs) {
+      const { count, loop, limit, branch } = context;
+      this.items.push({ type: 'pause', count, loop, limit, branch, ms, text: this.text(i, end) });
+    } else if (busy) this.items.push({ type: 'busy', text: this.text(i, end) });
     // A loop that only probes is judged when its scope closes, once its
     // body has shown whether it pauses.
     const poll = !busy && spin && repeatIf && this.polls(repeatIf, braced ? body + 1 : body, braced ? end - 1 : end)
       ? { text: this.text(i, end), from: this.items.length } : undefined;
     if (!busy) this.clockWait(i, end, context);
-    return { end, loop: true, count: times * context.count, commands, poll };
+    return { end, loop: true, count: times * context.count, commands, poll, deadline: busy ? undefined : deadline };
   }
 
   // A probe asks about something outside the script: a shell command, a
@@ -807,7 +834,15 @@ export class ScriptReader {
 
   // Close a scope. A poll with nothing else read inside it is a busy loop:
   // a pause, or any wait item but a bare mention, leaves it to the pause stations.
-  leave({ parent, poll }) {
+  leave({ parent, poll, deadline }) {
+    if (deadline && !deadline.nested) {
+      const pauses = this.items.slice(deadline.from).filter(item => item.type === 'pause');
+      // The final sleep can start just before the deadline.
+      if (pauses.length === 1 && pauses[0].loop && Number.isFinite(pauses[0].ms)) {
+        pauses[0].ms = deadline.ms + pauses[0].ms;
+        pauses[0].count = parent.count;
+      }
+    }
     if (poll && this.items.slice(poll.from).every(item => item.type === 'mention')) {
       this.items.push({ type: 'busy', text: poll.text });
     }
@@ -1598,7 +1633,9 @@ export class ScriptReader {
       if (scope?.skip) {
         i = scope.end;
       } else if (scope?.end > i) {
-        scopes.push({ end: scope.end, parent: context, poll: scope.poll });
+        // A nested loop can keep waiting after the outer clock expires.
+        if (scope.loop && context.deadline) context.deadline.nested = true;
+        scopes.push({ end: scope.end, parent: context, poll: scope.poll, deadline: scope.deadline });
         context = { ...context, ...scope };
       }
     }
