@@ -439,6 +439,17 @@ function* commands(source, powershell, onComment) {
         continue;
       }
     }
+    // Leave the keyword and name for the definition reader at the opening brace.
+    if (powershell && ch === '(' && shell.powerShellFunctionKeywords.includes(words[0]?.toLowerCase()) &&
+        (words.length === 1 && word || words.length === 2 && !word)) {
+      const end = afterGroup(source, i, powershell);
+      const brace = /^\s*\{/.exec(source.slice(end));
+      if (brace) {
+        finish();
+        i = end + brace[0].length - 1;
+        continue;
+      }
+    }
     // Keep an empty parameter list with its name until the opening brace.
     if (!powershell && ch === '(' && /^\(\s*\)\s*\{/.test(source.slice(i))) {
       finish();
@@ -626,6 +637,9 @@ export class ShellReader {
     let call = false;
     const onComment = text => { this.data ||= net.catch(text).length > 0; };
     const functions = enclosingFunctions ?? new Map();
+    const functionKey = word => context.powershell
+      ? word?.toLowerCase().replace(/^(?:global|script|local|private):/, '')
+      : word;
     let definition;
     for (const part of commands(source, context.powershell, onComment)) {
       // Use tokenized braces so quotes and comments cannot terminate a body.
@@ -637,12 +651,16 @@ export class ShellReader {
         }
         continue;
       }
-      if (!context.powershell && part.end === '{' && !part.quotes.length) {
-        const keyword = part.words[0] === shell.functionKeyword;
+      if (part.end === '{' && !part.quotes.length) {
+        const keyword = context.powershell
+          ? shell.powerShellFunctionKeywords.includes(part.words[0]?.toLowerCase())
+          : part.words[0] === shell.functionKeyword;
         const signature = keyword ? part.words.slice(1) : part.words;
-        if ((keyword && signature.length === 1 || signature.length === 2 && signature[1] === '()') &&
-            /^[a-zA-Z_]\w*$/.test(signature[0])) {
-          definition = { name: signature[0], start: part.offset, level: 1 };
+        const name = functionKey(signature[0]);
+        if ((keyword && signature.length === 1 ||
+             !context.powershell && signature.length === 2 && signature[1] === '()') &&
+            (context.powershell ? /^[a-zA-Z_][\w-]*$/ : /^[a-zA-Z_]\w*$/).test(name)) {
+          definition = { name, start: part.offset, level: 1 };
           continue;
         }
       }
@@ -759,14 +777,15 @@ export class ShellReader {
           for (const sub of substitutions(doc.body)) this.scan(sub, current, depth + 1, functions, expanding);
         }
       }
-      if (functions.has(words[0])) {
-        const body = functions.get(words[0]);
-        if (expanding.includes(words[0])) {
+      const functionName = functionKey(words[0]);
+      if (functions.has(functionName)) {
+        const body = functions.get(functionName);
+        if (expanding.includes(functionName)) {
           this.items.push({ ...current, type: 'pause', text: words[0], shell: true });
         } else if (body.length > this.remaining || depth >= config.maxDepth) {
           this.items.push({ ...current, type: 'unknown', text: words[0], shell: true });
         } else {
-          this.scan(body, current, depth + 1, functions, [...expanding, words[0]]);
+          this.scan(body, current, depth + 1, functions, [...expanding, functionName]);
         }
       } else if (words.length) {
         try {

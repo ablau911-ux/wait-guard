@@ -279,6 +279,24 @@ check('LongPause: timeout /t 60', ps('timeout /t 60 > nul'), 'block', 'LongPause
 check('LongPause: ping -n 60', sh('ping -n 60 10.0.0.1 > nul'), 'block', 'LongPause');
 check('LongPause: inside a command substitution', sh('OUT="$(sleep 60; echo done)"'), 'block', 'LongPause');
 
+check('unused PowerShell function', ps('function Wait-Db { Start-Sleep 60 }'), 'pass');
+check('unused PowerShell function before work', ps('function Wait-Db { Start-Sleep 60 }; npm test'), 'pass');
+check('three PowerShell calls total 45 s', ps('function F { Start-Sleep 15 }; F; F; F'), 'block');
+check('foreach calls a PowerShell function three times', ps('function F { Start-Sleep 15 }; foreach ($i in 1..3) { F }'), 'block');
+check('one PowerShell call lasts 60 s', ps('function Wait-Db { Start-Sleep 60 }; Wait-Db'), 'block');
+check('two PowerShell calls total 4 s', ps('function F { Start-Sleep 2 }; F; F'), 'pass');
+check('PowerShell function takes a URL', ps('function Get-Data { param($u) Invoke-RestMethod $u }; Get-Data https://x'), 'pass');
+check('unused PowerShell filter', ps('filter Wait-Db { Start-Sleep 60 }'), 'pass');
+check('filter calls ignore case and accept arguments', ps('Filter Wait-Db { Start-Sleep 15 }; wait-db a; WAIT-DB b'), 'block');
+check('unused PowerShell function with global scope', ps('function global:Wait-Db { Start-Sleep 60 }'), 'pass');
+check('unused PowerShell function with script scope', ps('function script:Wait-Db { Start-Sleep 60 }'), 'pass');
+check('global scope PowerShell function called once', ps('function global:Wait-Db { Start-Sleep 60 }; Wait-Db'), 'block', 'LongPause');
+check('unused PowerShell function with parameters', ps('function Wait-Db($s) { Start-Sleep 60 }; npm test'), 'pass');
+check('unused scoped PowerShell function with parameters', ps('function global:F($x) { Start-Sleep 60 }; npm test'), 'pass');
+check('unused PowerShell function with spaced parameters', ps('function Wait-Db ($s) { Start-Sleep $s }; npm test'), 'pass');
+check('PowerShell function with parameters called once', ps('function F($x) { Start-Sleep 60 }; F 1'), 'block', 'LongPause');
+check('PowerShell function with parameters called three times', ps('function F($x) { Start-Sleep 15 }; F 1; F 2; F 3'), 'block');
+check('unused standalone POSIX function', sh('f() { sleep 60; }'), 'pass');
 check('unused POSIX function', sh('f() { sleep 60; }; echo hi'), 'pass');
 check('unused Bash function', sh('function f { sleep 60; }; ls'), 'pass');
 check('three POSIX function calls total 45 s', sh('f() { sleep 15; }; f; f; f'), 'block');
