@@ -1192,5 +1192,61 @@ pauseInLoopReason('PauseInLoop reason: a shell loop with no known count says unk
 pauseInLoopReason('PauseInLoop reason: a pause under a second shows as a fraction of a second', js('for (let i = 0; i < 100; i++) { await sleep(500) }'),
   ['100 rounds ' + TIMES + ' 0.5 s = 50 s reaches the 30 s limit'], [oldBoth, noCount, 'unknown']);
 
+// Issue #78: code or a command built at run time hides the pause. An awaited call the reader cannot see
+// (eval, new Function, a computed globalThis, self or tools key, a shell command from a call) has an unknown length.
+// Text that resolves to a plain string is read as written, so a plain literal is judged by what it says.
+function hiddenPause(name, event) {
+  const r = explain(event);
+  const hit = (r.items || []).find(i => i.bin === 'block' && (i.station === 'PauseOfUnknownLength' || i.station === 'LongPause'));
+  if (r.bin !== 'block' || !hit) return fail(name, 'bin ' + r.bin + ', want block by PauseOfUnknownLength or LongPause; got ' + (r.items || []).map(i => i.station + ':' + i.bin).join(','));
+  if (r.code !== 0 || r.err) return fail(name, 'exit ' + r.code + ' stderr ' + JSON.stringify(r.err));
+  passed++;
+}
+for (const [name, code] of [
+  ['globalThis key built from two strings', "await globalThis['sl'+'eep'](60000)"],
+  ['eval of a literal holding a long sleep', "await eval('sleep(60000)')"],
+  ['new Function with a long sleep in its body', "await new Function('return sleep(60000)')()"],
+  ['eval of atob text', "await eval(atob('c2xlZXAoNjAwMDAp'))"],
+  ['eval of fromCharCode text', "await eval(String.fromCharCode(115,108,101,101,112)+'(60000)')"],
+  ['shell command decoded by atob', "await $(atob('c2xlZXAgNjA='))"],
+  ['Reflect.apply of sleep', 'await Reflect.apply(sleep, null, [60000])'],
+  ['Reflect.apply of an alias of sleep', 'const nap = sleep; await Reflect.apply(nap, null, [60000])'],
+  ['Reflect.apply of sleep with an array held in a constant', 'const ms = [60000]; await Reflect.apply(sleep, null, ms)'],
+  ['Reflect.apply of sleep with arguments from a call', 'await Reflect.apply(sleep, null, pick())'],
+  ['globalThis key held in a constant', "const k = 'sleep'; await globalThis[k](60000)"],
+  ['globalThis with a plain string key', "await globalThis['sleep'](60000)"],
+  ['self key from a call', 'await self[pick()](60000)'],
+  ['tools key from a name', 'await tools[name]({ command: cmd })'],
+  ['tools with a plain key and a long sleep', "await tools['Bash']({ command: 'sleep 90' })"],
+  ['eval of code from a call', 'await eval(decode(blob))'],
+  ['new Function with code from a call', 'await new Function(decode(blob))()'],
+  ['indirect eval on globalThis', 'await globalThis.eval(atob(blob))'],
+  ['shell command decoded by Buffer.from', "await $(Buffer.from('c2xlZXAgNjA=', 'base64').toString())"],
+  ['shell command held in a decoded constant', "const c = atob('c2xlZXAgNjA='); await $(c)"],
+  ['shell command joined from an array held in a constant', "const cmd = ['sleep', '60'].join(' '); await $(cmd)"],
+  ['shell command joined from an array', "await $(['sleep', '60'].join(' '))"],
+  ['hidden code inside an awaited Promise.all', "await Promise.all([eval(atob(blob))])"],
+  ['hidden code inside a loop', 'for (let i = 0; i < 3; i++) { await eval(atob(blob)); }'],
+]) hiddenPause('hidden pause: ' + name, js(code));
+{
+  const r = plain(js("await eval(atob('c2xlZXAoNjAwMDAp'))"));
+  if (r.status === 0 && r.stdout.includes('"deny"') && r.stdout.includes('[station: PauseOfUnknownLength]')) passed++; else fail('hidden pause: the plain answer denies and names the station', r.stdout.slice(0, 160));
+}
+check('hidden pause: a plain eval literal is judged by what it says', js("await eval('sleep(2000)')"), 'pass', 'ShortPause');
+check('hidden pause: a plain eval literal with no wait', js("await eval('1+1')"), 'pass');
+check('hidden pause: a plain new Function body with no wait', js("await new Function('return 1')()"), 'pass');
+check('hidden pause: Reflect.apply of a short sleep', js('await Reflect.apply(sleep, null, [100])'), 'pass', 'ShortPause');
+check('hidden pause: a globalThis key built from strings, short sleep', js("await globalThis['sl'+'eep'](100)"), 'pass', 'ShortPause');
+check('hidden pause: a command held in a constant is read', js("const cmd = 'git status'; await $(cmd)"), 'pass');
+// A command built at run time from a name, a join or an argument is ordinary work (Jev, issue #78): only a decoder hides it.
+check('ordinary command: a name and a flag in a loop', js("for (const f of files) await $(f + ' --check')"), 'pass');
+check('ordinary command: a name and a flag with a deadline in a loop', js("for (const f of files) await $(f + ' --check', 5000)"), 'pass');
+check('ordinary command: taken from the arguments', js('await $(process.argv[2])'), 'pass');
+check('ordinary command: made by a call', js('await $(build())'), 'pass');
+check('hidden pause: a long command held in a constant still blocks', js("const cmd = 'sleep 120'; await $(cmd)"), 'block');
+check('hidden pause: code that is not awaited holds no pause', js('eval(atob(blob))'), 'pass');
+uncaught('hidden pause: a key on an ordinary object', js('await obj[key]()'));
+uncaught('hidden pause: JSON.parse is ordinary work', js("const o = JSON.parse('{\"a\":1}'); log(o)"));
+
 console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' passed');
 process.exit(failed ? 1 : 0);

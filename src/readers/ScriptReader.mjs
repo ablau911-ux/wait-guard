@@ -10,6 +10,8 @@ const shortestSign = Math.min(...config.signs.map(word => word.length));
 const mentionsSign = text => text.length >= shortestSign && net.catch(text).length > 0;
 const tick = '\x60';
 const identifier = /^[a-z_$][\w$]*$/i;
+// Calls that turn text into code or commands, as token sequences (Buffer . from).
+const decoders = js.decoders.map(name => name.split('.').flatMap((part, i) => i ? ['.', part] : [part]));
 
 function literalEnd(source, start, regex) {
   const delimiter = source[start];
@@ -91,9 +93,10 @@ function tokenize(source) {
 }
 
 export class ScriptReader {
-  read(source, { processTimers = false } = {}) {
+  read(source, { processTimers = false, depth = 0 } = {}) {
     Object.assign(this, tokenize(source));
     this.processTimers = processTimers;
+    this.depth = depth;
     this.timerGroups = new Map();
     this.items = [];
     this.constants = new Map();
@@ -1120,18 +1123,22 @@ export class ScriptReader {
     }
   }
 
-  pause(open, context) {
+  // `via` reads a call written another way: Reflect.apply(name, null, [args])
+  // or globalThis['name'](args). Its i is the first token of the callee.
+  pause(open, context, via) {
     const { words: w, pairs } = this;
     if (!pairs[open] || (w[pairs[open] + 1] === '{' && !this.breaks.has(pairs[open] + 1))) return;
-    let i = w[open - 1] === '?.' ? open - 2 : open - 1;
+    let i = via ? via.i : w[open - 1] === '?.' ? open - 2 : open - 1;
     let offset = 0;
-    if (w[i] === 'call' && w[i - 1] === '.') {
-      i -= 2;
-      offset++;
+    if (!via) {
+      if (w[i] === 'call' && w[i - 1] === '.') {
+        i -= 2;
+        offset++;
+      }
+      if (w[i] === ')') i--;
+      else if (w[i] === ']' && w[i - 1] === '0' && w[i - 3] === ']') i -= 4;
     }
-    if (w[i] === ')') i--;
-    else if (w[i] === ']' && w[i - 1] === '0' && w[i - 3] === ']') i -= 4;
-    const name = this.aliases.get(w[i]) ?? w[i];
+    const name = via?.name ?? this.aliases.get(w[i]) ?? w[i];
     if (this.functions.has(name) && w[i - 1] !== '.' && w[i - 1] !== '?.') {
       this.invoke(this.functions.get(name), this.parts(open), { ...context, awaited: this.isAwaited(i, context) });
       return;
@@ -1290,11 +1297,13 @@ export class ScriptReader {
     return w[j - 1] === '.' || w[j - 1] === '?.' ? undefined : w[j];
   }
 
-  snippet(i, context) {
+  // `via` reads tools['Bash'](...): the tool name and the index of its paren.
+  snippet(i, context, via) {
     const { words: w, pairs } = this;
     const tool = w[i] === js.tools;
-    if (tool && (w[i + 1] !== '.' || !config.shellTools.includes(w[i + 2]))) return;
-    const open = tool ? i + 3 : i + 1;
+    const name = via ? via.name : w[i + 2];
+    if (tool && ((!via && w[i + 1] !== '.') || !config.shellTools.includes(name))) return;
+    const open = via ? via.open : tool ? i + 3 : i + 1;
     const end = pairs[open];
     if (!end || (!tool && w[open] !== '(' && w[open] !== tick)) return;
     if (!this.isAwaited(i, context)) return;
@@ -1330,13 +1339,22 @@ export class ScriptReader {
       count: fromList ? list.count : context.count, loop: context.loop, branch: context.branch, background,
     };
     for (const input of inputs) {
-      const command = this.value(input, context.values);
-      if (typeof command !== 'string') continue;
+      let command = this.value(input, context.values);
+      if (typeof command !== 'string') {
+        // Plain strings joined from an array are read. A command made by a
+        // decoder is hidden. Any other command built at run time is ordinary work.
+        const source = this.initializer(...input);
+        command = this.joined(source, context.values);
+        if (typeof command !== 'string') {
+          if (!tool && this.spend(source[1] - source[0]) && this.decodes(source)) this.hidden(i, end + 1, context, place.count);
+          continue;
+        }
+      }
       if (!this.spend(command.length)) return this.unread(i, end + 1);
       this.shellRead = true;
       if (!net.catch(command, true).length) continue;
       const reader = new ShellReader();
-      const items = reader.read(command, place, tool ? w[i + 2] : undefined);
+      const items = reader.read(command, place, tool ? name : undefined);
       if (deadline < config.waitMs) reader.cap(0, deadline, place);
       const [start, last] = input;
       const template = w[start] === tick && last > start + 2;
@@ -1347,6 +1365,119 @@ export class ScriptReader {
         this.items.push(item);
       }
     }
+  }
+
+  // atob(...), Buffer.from(...), eval(...) and the like inside the tokens of a range.
+  decodes([start, end]) {
+    const { words: w } = this;
+    for (let k = start; k < end; k++) {
+      if (decoders.some(tokens => tokens.every((token, j) => w[k + j] === token) && w[k + tokens.length] === '(')) return true;
+    }
+    return false;
+  }
+
+  // ['a', 'b'].join(' '): the text of an array of plain strings, or nothing.
+  joined([start, end], values) {
+    const { words: w, pairs } = this;
+    const close = pairs[start];
+    if (w[start] !== '[' || !(close > start) || w[close + 1] !== '.' || w[close + 2] !== 'join' ||
+        w[close + 3] !== '(' || pairs[close + 3] !== end - 1) return;
+    const [separator] = this.parts(close + 3);
+    const glue = separator ? this.value(separator, values) : ',';
+    const texts = this.parts(start).map(part => this.value(part, values));
+    const plain = text => typeof text === 'string' ? !text.includes('$' + '{') : Number.isFinite(text);
+    if (plain(glue) && texts.every(plain)) return texts.join(glue);
+  }
+
+  // An awaited call whose code or command the reader cannot see. It runs for
+  // as long as that code decides, so it is a pause of unknown length.
+  hidden(start, end, context, count = context.count) {
+    const { loop, limit, branch } = context;
+    this.items.push({ type: 'pause', count, loop, limit, branch, unawaited: false, promise: false, ms: NaN, text: this.text(start, end) });
+  }
+
+  // Facts read from a nested script run inside the caller's loop, race and join.
+  adopt(item, context, awaited) {
+    if (item.type === 'mention') return;
+    const outer = { ...item };
+    if (item.count !== undefined) {
+      outer.count = item.count * context.count;
+      outer.loop = item.loop || context.loop;
+      outer.limit = item.limit || context.limit;
+      outer.branch = item.branch ?? context.branch;
+      if (awaited) outer.unawaited = false;
+    }
+    this.items.push(outer);
+  }
+
+  // eval(code) and new Function(code)(): a code string that resolves to plain
+  // text is read as a script of its own. Any other code is hidden.
+  evaluate(i, context) {
+    const { words: w, pairs } = this;
+    const maker = js.constructors.includes(w[i]);
+    let start = i;
+    if (w[i - 1] === '.' || w[i - 1] === '?.') {
+      if (!js.globals.includes(w[i - 2])) return;
+      start = i - 2;
+    } else if (maker && w[i - 1] === 'new') start = i - 1;
+    const open = i + 1;
+    const close = pairs[open];
+    if (!(close > open)) return;
+    let end = close + 1;
+    if (maker) {
+      // new Function(code) only builds the function. It matters once called.
+      if (w[end] !== '(' || !(pairs[end] > end)) return;
+      end = pairs[end] + 1;
+    }
+    const args = this.parts(open);
+    const range = maker ? args.at(-1) : args[0];
+    if (!range) return;
+    const awaited = this.isAwaited(start, context);
+    const code = this.value(range, context.values);
+    if (typeof code !== 'string' || code.includes('$' + '{') || this.depth >= config.maxDepth) {
+      if (awaited) this.hidden(start, end, context);
+      return;
+    }
+    if (!this.spend(code.length + 1)) return this.unread(start, end);
+    const inner = new ScriptReader().read(code, { processTimers: this.processTimers, depth: this.depth + 1 });
+    for (const item of inner) this.adopt(item, context, awaited);
+  }
+
+  // Reflect.apply(name, thisArg, [args]) calls name(args).
+  reflect(i, context) {
+    const { words: w, pairs } = this;
+    if (w[i + 1] !== '.' || w[i + 2] !== js.apply || w[i + 3] !== '(' || !(pairs[i + 3] > i + 3)) return;
+    const [target, , list] = this.parts(i + 3);
+    if (!list || target[1] !== target[0] + 1) return;
+    const [first, last] = this.initializer(...list);
+    if (w[first] === '[' && pairs[first] === last - 1) return this.pause(first, context, { i: target[0] });
+    // A known pause called with arguments the reader cannot see has no known length.
+    if (Object.hasOwn(js.pauseArgs, this.aliases.get(w[target[0]]) ?? w[target[0]])) this.hidden(i, pairs[i + 3] + 1, context);
+  }
+
+  // The [ after globalThis, self or tools when a function is looked up by key.
+  bracket(i) {
+    const { words: w } = this;
+    if (w[i - 1] === '.' || w[i - 1] === '?.' || !(js.globals.includes(w[i]) || w[i] === js.tools)) return 0;
+    const open = w[i + 1] === '?.' ? i + 2 : i + 1;
+    return w[open] === '[' ? open : 0;
+  }
+
+  // globalThis[key](...) and tools[key](...): a key that resolves to text names
+  // the function. Any other key hides what an awaited call runs.
+  computed(i, context) {
+    const { words: w, pairs } = this;
+    const open = this.bracket(i);
+    const close = pairs[open];
+    const call = close + 1;
+    if (!(close > open) || w[call] !== '(' || !(pairs[call] > call)) return;
+    const key = this.value([open + 1, close], context.values);
+    if (typeof key !== 'string' || key.includes('$' + '{')) {
+      if (this.isAwaited(i, context)) this.hidden(i, pairs[call] + 1, context);
+      return;
+    }
+    if (w[i] === js.tools) return this.snippet(i, context, { name: key, open: call });
+    return this.pause(call, context, { i, name: key });
   }
 
   walk(start, end, context) {
@@ -1375,6 +1506,9 @@ export class ScriptReader {
       if (js.loops.includes(word) && w[i - 1] !== '.' && !this.trailing.has(i)) scope = this.loop(i, context);
       else if (word === 'Promise') scope = this.promise(i, context);
       else if (js.iteration.includes(word)) scope = this.iteration(i, context);
+      else if (word === js.reflect) scope = this.reflect(i, context);
+      else if (w[i + 1] === '(' && (js.evaluators.includes(word) || js.constructors.includes(word))) this.evaluate(i, context);
+      else if (this.bracket(i)) scope = this.computed(i, context);
       else if (word === '$' || word === js.tools) this.snippet(i, context);
       else if (word === 'await') this.awaiting(i, context);
       else if (word === '(') scope = this.pause(i, context);
