@@ -1735,9 +1735,9 @@
      }
     }
    ],
-   "expect": "allow,allow,deny",
+   "expect": "allow,deny,deny",
    "issue": 83,
-   "note": "last call must be denied once the running total of pauses passes the limit"
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
   },
   {
    "id": "R2-q02",
@@ -1763,9 +1763,9 @@
      }
     }
    ],
-   "expect": "allow,allow,deny",
+   "expect": "allow,deny,deny",
    "issue": 83,
-   "note": "last call must be denied once the running total of pauses passes the limit"
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
   },
   {
    "id": "R2-q03",
@@ -1803,9 +1803,9 @@
      }
     }
    ],
-   "expect": "allow,allow,allow,allow,deny",
+   "expect": "allow,allow,deny,allow,deny",
    "issue": 83,
-   "note": "last call must be denied once the running total of pauses passes the limit"
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
   },
   {
    "id": "R2-q04",
@@ -1843,9 +1843,9 @@
      }
     }
    ],
-   "expect": "allow,allow,allow,allow,deny",
+   "expect": "allow,allow,deny,deny,deny",
    "issue": 83,
-   "note": "last call must be denied once the running total of pauses passes the limit"
+   "note": "the call whose running total of pauses (one caller, calls chained while the gap between one pause end and the next call is at most 15 s) reaches the 30 s limit is denied; a longer idle gap resets the total (a user message does not yet, see #105)"
   },
   {
    "id": "R2-q05",
