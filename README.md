@@ -44,6 +44,8 @@ Expected response: JSON with `hookSpecificOutput.permissionDecision` set to `den
 
 The default foreground pause threshold is 30 seconds. The interval threshold is 5 seconds. The hook does not parse every language or dynamically generated command. Unsupported shapes can pass. Codex does not issue a new pre-hook for `write_stdin` result collection, so repeated collection is outside this adapter's reach. The hook should guide agents toward completion events or a board listener; it does not replace application-level job orchestration.
 
+A standalone Node `setTimeout` whose callback ends with a direct `process.exit(...)` call is treated as a watchdog deadline, including inside a script file. It contributes no pause time. Other pauses in that file or callback still count. This deliberately also permits a script that only schedules its exit; the guard does not prove that a watchdog protects real work.
+
 Known limits accepted on 2026-12-20 (numbers are tracker tickets):
 
 - Background agents, whether launched directly or inside a REPL script, are not tracked as running calls for Poll. The guard cannot establish that such a Poll has a result to collect; end the turn to receive agent completion events. The Poll denial describes this tracking limit rather than claiming that no work is running (#173). Tracking arbitrary tasks returned by scripts would add state and completion rules without evidence that Poll is needed for those results.

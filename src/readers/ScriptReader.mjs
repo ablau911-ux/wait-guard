@@ -1348,6 +1348,13 @@ export class ScriptReader {
       a++; b--;
       if (w[b - 1] === ';') b--;
     }
+    // A process timer whose callback ends the process is a watchdog deadline.
+    // Only this timer is a limit; pauses elsewhere, including its callback,
+    // keep their own facts and remain subject to the ordinary pause rules.
+    const exit = pairs[b - 1];
+    limit ||= processTimer && w[b - 1] === ')' && exit >= a + 3 &&
+      w[exit - 3] === 'process' && w[exit - 2] === '.' && w[exit - 1] === 'exit' &&
+      (exit - 3 === a || w[exit - 4] === ';');
     const resolves = context.promise?.resolve && w[a] === context.promise.resolve &&
       (a + 1 === b || (w[a + 1] === '(' && pairs[a + 1] === b - 1));
     const unawaited = !loop && !context.promise && !this.isAwaited(i, context) &&
